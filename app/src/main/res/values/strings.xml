@@ -1,0 +1,55 @@
+<resources>
+    <string name="app_name">مُعين الحافظ</string>
+    <string name="app_tagline">رفيق الحفظ والمراجعة والأذكار الموثقة</string>
+
+    <!-- Navigation -->
+    <string name="nav_tracking">المتابعة</string>
+    <string name="nav_recitation">التسميع</string>
+    <string name="nav_maps">الخرائط</string>
+    <string name="nav_adhkar">الأذكار</string>
+    <string name="nav_library">المكتبة</string>
+
+    <!-- Tracking & People -->
+    <string name="tracking_title">المتابعة والأشخاص</string>
+    <string name="halqah_settings">إعدادات الحلقة</string>
+    <string name="export_pdf_report">تصدير تقرير PDF</string>
+    <string name="add_person">إضافة شخص</string>
+    <string name="edit_person">تعديل البيانات</string>
+    <string name="delete_person">حذف</string>
+    <string name="log_progress">تسجيل إنجاز</string>
+    <string name="add_forgetting">موضع نسيان</string>
+    <string name="issue_certificate">شهادة تقدير</string>
+    <string name="teacher_name_label">اسم المعلم / المشرف</string>
+    <string name="halqah_name_label">اسم الحلقة</string>
+    <string name="student_name_label">اسم الطالب / الشخص</string>
+    <string name="category_personal">شخصي</string>
+    <string name="category_student">طالب</string>
+    <string name="category_child">ابن</string>
+    <string name="mem_target_label">هدف الحفظ اليومي (صفحات)</string>
+    <string name="rev_target_label">هدف المراجعة اليومي (صفحات)</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="confirm_delete">تأكيد الحذف</string>
+
+    <!-- Certificates -->
+    <string name="cert_dialog_title">إصدار شهادة PDF</string>
+    <string name="cert_type_completion">شهادة إتمام حفظ</string>
+    <string name="cert_type_appreciation">شهادة شكر وتقدير</string>
+    <string name="cert_portion_label">المقدار المُنجز (مثال: جزء عمّ / سورة البقرة)</string>
+    <string name="share_pdf">مشاركة PDF</string>
+    <string name="print_pdf">طباعة الشهادة</string>
+
+    <!-- Adhkar & Nawawi & Tasbeeh -->
+    <string name="tab_hisn">حصن المسلم</string>
+    <string name="tab_nawawi">الأربعون النووية</string>
+    <string name="tab_tasbeeh">المسبحة</string>
+    <string name="mark_memorized">تم الحفظ</string>
+    <string name="memorized_badge">محفوظ</string>
+    <string name="source_label">المصدر:</string>
+    <string name="reset_counter">تصفير</string>
+
+    <!-- Placeholders for upcoming phases -->
+    <string name="recitation_title">التسميع الذكي</string>
+    <string name="maps_title">الخرائط الذهنية والمتشابهات</string>
+    <string name="library_title">المكتبة الدينية</string>
+</resources>

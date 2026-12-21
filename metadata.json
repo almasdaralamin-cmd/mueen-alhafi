@@ -1,0 +1,6 @@
+{
+  "name": "مُعين الحافظ",
+  "description": "تطبيق أندرويد متكامل يعمل دون إنترنت لمتابعة الحفظ والمراجعة وإدارة الأشخاص وتصدير تقارير PDF وشهادات التقدير، مع حصن المسلم والأربعين النووية والمسبحة الذكية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

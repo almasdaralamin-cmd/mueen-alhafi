@@ -1,0 +1,239 @@
+package com.example.data.model
+
+import androidx.annotation.StringRes
+import com.example.R
+
+enum class MainTab(val route: String, @StringRes val labelRes: Int) {
+    TRACKING("tracking", R.string.nav_tracking),
+    RECITATION("recitation", R.string.nav_recitation),
+    MAPS("maps", R.string.nav_maps),
+    ADHKAR("adhkar", R.string.nav_adhkar),
+    LIBRARY("library", R.string.nav_library)
+}
+
+enum class PersonCategory(val code: String, val labelAr: String) {
+    PERSONAL("PERSONAL", "شخصي"),
+    STUDENT("STUDENT", "طالب"),
+    CHILD("CHILD", "ابن");
+
+    companion object {
+        fun fromCode(code: String): PersonCategory =
+            entries.firstOrNull { it.code == code } ?: STUDENT
+    }
+}
+
+enum class CertificateType(val labelAr: String, val subtitleAr: String) {
+    COMPLETION("شهادة إتمام حفظ", "تُمنح إشادةً بإتمام حفظ القدر المحدد من كتاب الله تعالى"),
+    APPRECIATION("شهادة شكر وتقدير", "تُمنح تقديراً للجد والمثابرة والانتظام في حلقة القرآن الكريم")
+}
+
+data class PersonWithStats(
+    val id: Long,
+    val name: String,
+    val category: PersonCategory,
+    val dailyMemTarget: Int,
+    val dailyRevTarget: Int,
+    val todayMemDone: Int,
+    val todayRevDone: Int,
+    val totalMemPages: Int,
+    val totalRevPages: Int,
+    val streakDays: Int,
+    val masteryPercent: Int,
+    val unresolvedForgettingCount: Int,
+    val forgettingPoints: List<ForgettingPointUi>,
+    val nawawiMemorizedCount: Int
+)
+
+data class ForgettingPointUi(
+    val id: Long,
+    val personId: Long,
+    val locationText: String,
+    val mistakeType: String,
+    val resolved: Boolean,
+    val createdAt: Long
+)
+
+data class DhikrItem(
+    val id: String,
+    val text: String,
+    val repeat: Int,
+    val virtue: String,
+    val sourceReference: String
+)
+
+data class HisnCategory(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val items: List<DhikrItem>
+)
+
+data class HisnBook(
+    val bookTitle: String,
+    val author: String,
+    val categories: List<HisnCategory>
+)
+
+data class NawawiHadith(
+    val number: Int,
+    val title: String,
+    val topic: String,
+    val narrator: String,
+    val text: String,
+    val sourceReference: String
+)
+
+data class NawawiBook(
+    val bookTitle: String,
+    val author: String,
+    val hadiths: List<NawawiHadith>
+)
+
+data class TasbeehPhrase(
+    val id: String,
+    val text: String,
+    val defaultTarget: Int,
+    val sourceReference: String
+) {
+    companion object {
+        val defaultPhrases = listOf(
+            TasbeehPhrase(
+                id = "subhanallah",
+                text = "سُبْحَانَ اللَّهِ",
+                defaultTarget = 33,
+                sourceReference = "رواه مسلم (597) | الأذكار بعد السلام من الصلاة."
+            ),
+            TasbeehPhrase(
+                id = "alhamdulillah",
+                text = "الْحَمْدُ لِلَّهِ",
+                defaultTarget = 33,
+                sourceReference = "رواه مسلم (597) | الأذكار بعد السلام من الصلاة."
+            ),
+            TasbeehPhrase(
+                id = "allahuakbar",
+                text = "اللَّهُ أَكْبَرُ",
+                defaultTarget = 34,
+                sourceReference = "رواه البخاري (3705) ومسلم (2727) | التسبيح عند النوم وبعد الصلاة."
+            ),
+            TasbeehPhrase(
+                id = "subhanallah_wabihamdihi",
+                text = "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ",
+                defaultTarget = 100,
+                sourceReference = "رواه مسلم (2692) والبخاري (6405)."
+            ),
+            TasbeehPhrase(
+                id = "istighfar",
+                text = "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ",
+                defaultTarget = 100,
+                sourceReference = "رواه البخاري (6307) ومسلم (2702)."
+            ),
+            TasbeehPhrase(
+                id = "la_ilaha_illallah",
+                text = "لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ",
+                defaultTarget = 100,
+                sourceReference = "رواه البخاري (3293) ومسلم (2691)."
+            ),
+            TasbeehPhrase(
+                id = "salawat",
+                text = "اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ",
+                defaultTarget = 100,
+                sourceReference = "رواه مسلم (408) في فضل الصلاة على النبي ﷺ."
+            )
+        )
+    }
+}
+
+data class AppSettings(
+    val teacherName: String = "",
+    val halqahName: String = "",
+    val recitationProxyUrl: String = "",
+    val activePersonId: Long = -1L,
+    val tasbeehDailyCount: Int = 0,
+    val tasbeehLifetimeCount: Long = 0L,
+    val tasbeehLastEpochDay: Long = 0L,
+    val tasbeehSelectedPhraseId: String = TasbeehPhrase.defaultPhrases.first().id,
+    val tasbeehCurrentSessionCount: Int = 0,
+    val tasbeehTargetCount: Int = 33,
+    val tasbeehHapticsEnabled: Boolean = true
+)
+
+data class MindMapBranch(
+    val title: String,
+    val ayahRange: String,
+    val summary: String
+)
+
+data class SurahMindMap(
+    val number: Int,
+    val name: String,
+    val ayahCount: Int,
+    val revelationType: String,
+    val isDetailed: Boolean,
+    val mainTheme: String,
+    val branches: List<MindMapBranch>,
+    val sourceReference: String
+)
+
+data class SurahMindMapBook(
+    val title: String,
+    val surahCount: Int,
+    val totalAyahs: Int,
+    val surahs: List<SurahMindMap>
+)
+
+data class MutashabihaVerse(
+    val ref: String,
+    val text: String
+)
+
+data class MutashabihaEntry(
+    val id: String,
+    val title: String,
+    val surahRefs: String,
+    val verses: List<MutashabihaVerse>,
+    val rule: String,
+    val sourceReference: String
+)
+
+data class MutashabihatBook(
+    val title: String,
+    val primarySources: List<String>,
+    val entries: List<MutashabihaEntry>
+)
+
+data class TafsirEntry(
+    val id: String,
+    val surahNumber: Int,
+    val surahName: String,
+    val ayahRange: String,
+    val ayahSnippet: String,
+    val tafsir: String,
+    val sourceReference: String
+)
+
+data class TafsirBook(
+    val bookTitle: String,
+    val publisher: String,
+    val entries: List<TafsirEntry>
+)
+
+data class RecitationAyah(
+    val number: Int,
+    val text: String
+)
+
+data class RecitationPassage(
+    val surahNumber: Int,
+    val surahName: String,
+    val sourceReference: String,
+    val ayahs: List<RecitationAyah>
+)
+
+data class FavoriteBookUi(
+    val id: Long,
+    val title: String,
+    val author: String,
+    val url: String,
+    val sourceReference: String
+)
+
