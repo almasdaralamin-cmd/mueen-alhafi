@@ -96,8 +96,18 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
     val mindMapBook by viewModel.mindMapBook.collectAsStateWithLifecycle()
     val mutashabihatBook by viewModel.mutashabihatBook.collectAsStateWithLifecycle()
     val tafsirBook by viewModel.tafsirBook.collectAsStateWithLifecycle()
-    val recitationPassages by viewModel.recitationPassages.collectAsStateWithLifecycle()
+    val surahList by viewModel.surahList.collectAsStateWithLifecycle()
+    val activeRecitationPassage by viewModel.activeRecitationPassage.collectAsStateWithLifecycle()
+    val isLoadingRecitationPassage by viewModel.isLoadingRecitationPassage.collectAsStateWithLifecycle()
+    val activeSurahOverview by viewModel.activeSurahOverview.collectAsStateWithLifecycle()
+    val officialPhrases by viewModel.officialPhrases.collectAsStateWithLifecycle()
+    val isLoadingPhrases by viewModel.isLoadingPhrases.collectAsStateWithLifecycle()
+    val selectedTafsirSource by viewModel.selectedTafsirSource.collectAsStateWithLifecycle()
+    val selectedTafsirSurah by viewModel.selectedTafsirSurah.collectAsStateWithLifecycle()
+    val tafsirEntries by viewModel.tafsirEntries.collectAsStateWithLifecycle()
+    val isLoadingTafsir by viewModel.isLoadingTafsir.collectAsStateWithLifecycle()
     val favoriteBooks by viewModel.favoriteBooks.collectAsStateWithLifecycle()
+    val userDhikrs by viewModel.userDhikrs.collectAsStateWithLifecycle()
     val remainingCounts by viewModel.dhikrRemainingCounts.collectAsStateWithLifecycle()
     val memorizedByPerson by viewModel.memorizedHadithsByPerson.collectAsStateWithLifecycle()
     val isGeneratingPdf by viewModel.isGeneratingPdf.collectAsStateWithLifecycle()
@@ -189,15 +199,20 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
                         MainTab.RECITATION -> RecitationScreen(
                             settings = settings,
                             persons = persons,
-                            passages = recitationPassages,
-                            onSaveProxyUrl = { viewModel.saveRecitationProxyUrl(it) },
+                            surahList = surahList,
+                            activePassage = activeRecitationPassage,
+                            isLoadingPassage = isLoadingRecitationPassage,
+                            onSelectSurah = { viewModel.loadRecitationSurah(it) },
                             onSaveSessionToPerson = { person, session ->
                                 viewModel.saveRecitationToPerson(person, session)
                             }
                         )
                         MainTab.MAPS -> MapsAndMutashabihatScreen(
-                            mindMapBook = mindMapBook,
-                            mutashabihatBook = mutashabihatBook
+                            surahList = surahList,
+                            surahOverviews = activeSurahOverview,
+                            onRequestSurahOverview = { viewModel.loadSurahOverview(it) },
+                            officialPhrases = officialPhrases,
+                            isLoadingPhrases = isLoadingPhrases
                         )
                         MainTab.ADHKAR -> AdhkarScreen(
                             viewModel = viewModel,
@@ -205,11 +220,19 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
                             hisnBook = hisnBook,
                             nawawiBook = nawawiBook,
                             persons = persons,
+                            userDhikrs = userDhikrs,
                             remainingCounts = remainingCounts,
                             memorizedByPerson = memorizedByPerson
                         )
                         MainTab.LIBRARY -> LibraryScreen(
-                            tafsirBook = tafsirBook,
+                            surahList = surahList,
+                            selectedSource = selectedTafsirSource,
+                            selectedSurahNumber = selectedTafsirSurah,
+                            tafsirEntries = tafsirEntries,
+                            isLoadingTafsir = isLoadingTafsir,
+                            onSelectSource = { viewModel.selectTafsirSource(it) },
+                            onSelectSurah = { viewModel.loadTafsirForSurah(it) },
+                            onSearchTafsir = { viewModel.searchOfficialTafsir(it) },
                             favoriteBooks = favoriteBooks,
                             onAddFavoriteBook = { title, author, url ->
                                 viewModel.addFavoriteBook(title, author, url)

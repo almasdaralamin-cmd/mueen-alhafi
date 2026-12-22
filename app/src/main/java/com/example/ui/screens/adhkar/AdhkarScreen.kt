@@ -21,6 +21,7 @@ import com.example.data.model.AppSettings
 import com.example.data.model.HisnBook
 import com.example.data.model.NawawiBook
 import com.example.data.model.PersonWithStats
+import com.example.data.model.UserDhikrUi
 import com.example.ui.viewmodel.MainViewModel
 
 @Composable
@@ -30,6 +31,7 @@ fun AdhkarScreen(
     hisnBook: HisnBook?,
     nawawiBook: NawawiBook?,
     persons: List<PersonWithStats>,
+    userDhikrs: List<UserDhikrUi>,
     remainingCounts: Map<String, Int>,
     memorizedByPerson: Map<Long, Set<Int>>,
     modifier: Modifier = Modifier
@@ -84,11 +86,19 @@ fun AdhkarScreen(
             )
             2 -> TasbeehSection(
                 settings = settings,
+                userDhikrs = userDhikrs,
                 onIncrement = { viewModel.incrementTasbeeh(it) },
                 onResetSession = { viewModel.resetTasbeehSession() },
                 onSelectPhrase = { id, target -> viewModel.selectTasbeehPhrase(id, target) },
                 onSetTarget = { viewModel.setTasbeehTarget(it) },
-                onSetHaptics = { viewModel.setTasbeehHaptics(it) }
+                onSetHaptics = { viewModel.setTasbeehHaptics(it) },
+                onAddUserDhikr = { text, book, ref, url, grade, gradedBy, confirmed ->
+                    viewModel.addUserDhikr(text, book, ref, url, grade, gradedBy, confirmed)
+                },
+                onUpdateUserDhikr = { id, text, book, ref, url, grade, gradedBy, confirmed ->
+                    viewModel.updateUserDhikr(id, text, book, ref, url, grade, gradedBy, confirmed)
+                },
+                onDeleteUserDhikr = { viewModel.deleteUserDhikr(it) }
             )
         }
     }

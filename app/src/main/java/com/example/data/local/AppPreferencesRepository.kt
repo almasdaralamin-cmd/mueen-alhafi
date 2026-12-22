@@ -20,7 +20,6 @@ class AppPreferencesRepository(private val context: Context) {
     private object Keys {
         val TEACHER_NAME = stringPreferencesKey("teacher_name")
         val HALQAH_NAME = stringPreferencesKey("halqah_name")
-        val RECITATION_PROXY_URL = stringPreferencesKey("recitation_proxy_url")
         val ACTIVE_PERSON_ID = longPreferencesKey("active_person_id")
         val TASBEEH_DAILY_COUNT = intPreferencesKey("tasbeeh_daily_count")
         val TASBEEH_LIFETIME_COUNT = longPreferencesKey("tasbeeh_lifetime_count")
@@ -38,7 +37,6 @@ class AppPreferencesRepository(private val context: Context) {
         AppSettings(
             teacherName = prefs[Keys.TEACHER_NAME] ?: "",
             halqahName = prefs[Keys.HALQAH_NAME] ?: "",
-            recitationProxyUrl = prefs[Keys.RECITATION_PROXY_URL] ?: "",
             activePersonId = prefs[Keys.ACTIVE_PERSON_ID] ?: -1L,
             tasbeehDailyCount = dailyCount,
             tasbeehLifetimeCount = prefs[Keys.TASBEEH_LIFETIME_COUNT] ?: 0L,
@@ -55,12 +53,6 @@ class AppPreferencesRepository(private val context: Context) {
         context.mueenDataStore.edit { prefs ->
             prefs[Keys.TEACHER_NAME] = teacherName.trim()
             prefs[Keys.HALQAH_NAME] = halqahName.trim()
-        }
-    }
-
-    suspend fun saveRecitationProxyUrl(url: String) {
-        context.mueenDataStore.edit { prefs ->
-            prefs[Keys.RECITATION_PROXY_URL] = url.trim()
         }
     }
 

@@ -159,7 +159,10 @@ class IslamicAssetsRepository(private val context: Context) {
                             isDetailed = obj.optBoolean("is_detailed", false),
                             mainTheme = obj.getString("main_theme"),
                             branches = branches,
-                            sourceReference = obj.getString("source_reference")
+                            sourceReference = obj.getString("source_reference"),
+                            pageReference = obj.optString("page_reference", ""),
+                            isVerified = obj.optBoolean("is_verified", false),
+                            isHidden = obj.optBoolean("is_hidden", true)
                         )
                     )
                 }
@@ -196,7 +199,10 @@ class IslamicAssetsRepository(private val context: Context) {
                             surahRefs = obj.getString("surah_refs"),
                             verses = verses,
                             rule = obj.getString("rule"),
-                            sourceReference = obj.getString("source_reference")
+                            sourceReference = obj.getString("source_reference"),
+                            pageReference = obj.optString("page_reference", ""),
+                            isVerified = obj.optBoolean("is_verified", false),
+                            isHidden = obj.optBoolean("is_hidden", true)
                         )
                     )
                 }

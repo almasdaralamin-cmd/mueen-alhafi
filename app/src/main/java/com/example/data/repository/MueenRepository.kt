@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.assets.IslamicAssetsRepository
+import com.example.data.assets.VerifiedIslamicDatabase
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppPreferencesRepository
 import com.example.data.local.DailyProgressLogEntity
@@ -9,17 +10,25 @@ import com.example.data.local.ForgettingPointEntity
 import com.example.data.local.NawawiMemorizationEntity
 import com.example.data.local.PersonEntity
 import com.example.data.local.TasbeehLogEntity
+import com.example.data.local.UserDhikrEntity
 import com.example.data.model.AppSettings
 import com.example.data.model.FavoriteBookUi
 import com.example.data.model.ForgettingPointUi
 import com.example.data.model.HisnBook
+import com.example.data.model.MutashabihaEntry
 import com.example.data.model.MutashabihatBook
 import com.example.data.model.NawawiBook
 import com.example.data.model.PersonCategory
 import com.example.data.model.PersonWithStats
 import com.example.data.model.RecitationPassage
+import com.example.data.model.SurahMeta
 import com.example.data.model.SurahMindMapBook
 import com.example.data.model.TafsirBook
+import com.example.data.model.TafsirEntry
+import com.example.data.model.TafsirSource
+import com.example.data.model.UserDhikrStatus
+import com.example.data.model.UserDhikrUi
+import com.example.data.model.UserDhikrVerification
 import com.example.domain.MasteryCalculator
 import com.example.domain.RecitationSessionState
 import kotlinx.coroutines.flow.Flow
@@ -65,7 +74,8 @@ object RecitationResultAggregator {
 class MueenRepository(
     private val database: AppDatabase,
     private val preferences: AppPreferencesRepository,
-    private val assetsRepository: IslamicAssetsRepository
+    private val assetsRepository: IslamicAssetsRepository,
+    private val officialDb: VerifiedIslamicDatabase
 ) {
     private val personDao = database.personDao()
     private val dailyProgressDao = database.dailyProgressDao()
@@ -73,8 +83,26 @@ class MueenRepository(
     private val nawawiDao = database.nawawiMemorizationDao()
     private val tasbeehDao = database.tasbeehDao()
     private val favoriteBookDao = database.favoriteBookDao()
+    private val userDhikrDao = database.userDhikrDao()
 
     val settingsFlow: Flow<AppSettings> = preferences.settingsFlow
+
+    val userDhikrsFlow: Flow<List<UserDhikrUi>> =
+        userDhikrDao.observeAll().map { list ->
+            list.map {
+                UserDhikrUi(
+                    id = it.id,
+                    text = it.text,
+                    bookName = it.bookName,
+                    hadithOrPage = it.hadithOrPage,
+                    reviewUrl = it.reviewUrl,
+                    hadithGrade = it.hadithGrade,
+                    gradedBy = it.gradedBy,
+                    userConfirmedReview = it.userConfirmedReview,
+                    status = UserDhikrStatus.fromCode(it.statusCode)
+                )
+            }
+        }
 
     val favoriteBooksFlow: Flow<List<FavoriteBookUi>> =
         favoriteBookDao.observeAll().map { list ->
@@ -151,6 +179,29 @@ class MueenRepository(
     suspend fun loadMutashabihat(): MutashabihatBook = assetsRepository.loadMutashabihat()
     suspend fun loadTafsirMuyassar(): TafsirBook = assetsRepository.loadTafsirMuyassar()
     suspend fun loadRecitationPassages(): List<RecitationPassage> = assetsRepository.loadRecitationPassages()
+
+    suspend fun loadOfficialSurahPassage(
+        surahNumber: Int,
+        surahName: String,
+        fromAyah: Int = 1,
+        toAyah: Int = Int.MAX_VALUE
+    ): RecitationPassage = officialDb.loadSurahPassage(surahNumber, surahName, fromAyah, toAyah)
+
+    suspend fun loadOfficialSurahOverview(surahNumber: Int): Pair<String, String>? =
+        officialDb.loadSurahOverview(surahNumber)
+
+    suspend fun loadOfficialTafsirForSurah(source: TafsirSource, surahMeta: SurahMeta): List<TafsirEntry> =
+        officialDb.loadTafsirForSurah(source, surahMeta)
+
+    suspend fun searchOfficialTafsir(
+        source: TafsirSource,
+        query: String,
+        surahNames: Map<Int, String>
+    ): List<TafsirEntry> = officialDb.searchTafsir(source, query, surahNames)
+
+    suspend fun loadOfficialPhrasesMutashabihat(
+        surahNames: Map<Int, String>
+    ): List<MutashabihaEntry> = officialDb.loadPhrasesMutashabihat(surahNames)
 
     suspend fun addPerson(
         name: String,
@@ -296,12 +347,80 @@ class MueenRepository(
         favoriteBookDao.deleteById(id)
     }
 
-    suspend fun saveHalqahSettings(teacherName: String, halqahName: String) {
-        preferences.saveHalqahSettings(teacherName, halqahName)
+    suspend fun addUserDhikr(
+        text: String,
+        bookName: String,
+        hadithOrPage: String,
+        reviewUrl: String,
+        hadithGrade: String,
+        gradedBy: String,
+        userConfirmedReview: Boolean
+    ): UserDhikrStatus {
+        val status = UserDhikrVerification.evaluateStatus(
+            text = text,
+            bookName = bookName,
+            hadithOrPage = hadithOrPage,
+            reviewUrl = reviewUrl,
+            hadithGrade = hadithGrade,
+            gradedBy = gradedBy,
+            userConfirmedReview = userConfirmedReview
+        )
+        userDhikrDao.insert(
+            UserDhikrEntity(
+                text = text.trim(),
+                bookName = bookName.trim(),
+                hadithOrPage = hadithOrPage.trim(),
+                reviewUrl = reviewUrl.trim(),
+                hadithGrade = hadithGrade.trim(),
+                gradedBy = gradedBy.trim(),
+                userConfirmedReview = userConfirmedReview,
+                statusCode = status.code
+            )
+        )
+        return status
     }
 
-    suspend fun saveRecitationProxyUrl(url: String) {
-        preferences.saveRecitationProxyUrl(url)
+    suspend fun updateUserDhikr(
+        id: Long,
+        text: String,
+        bookName: String,
+        hadithOrPage: String,
+        reviewUrl: String,
+        hadithGrade: String,
+        gradedBy: String,
+        userConfirmedReview: Boolean
+    ): UserDhikrStatus {
+        val status = UserDhikrVerification.evaluateStatus(
+            text = text,
+            bookName = bookName,
+            hadithOrPage = hadithOrPage,
+            reviewUrl = reviewUrl,
+            hadithGrade = hadithGrade,
+            gradedBy = gradedBy,
+            userConfirmedReview = userConfirmedReview
+        )
+        userDhikrDao.update(
+            UserDhikrEntity(
+                id = id,
+                text = text.trim(),
+                bookName = bookName.trim(),
+                hadithOrPage = hadithOrPage.trim(),
+                reviewUrl = reviewUrl.trim(),
+                hadithGrade = hadithGrade.trim(),
+                gradedBy = gradedBy.trim(),
+                userConfirmedReview = userConfirmedReview,
+                statusCode = status.code
+            )
+        )
+        return status
+    }
+
+    suspend fun deleteUserDhikr(id: Long) {
+        userDhikrDao.deleteById(id)
+    }
+
+    suspend fun saveHalqahSettings(teacherName: String, halqahName: String) {
+        preferences.saveHalqahSettings(teacherName, halqahName)
     }
 
     suspend fun setActivePersonId(personId: Long) {

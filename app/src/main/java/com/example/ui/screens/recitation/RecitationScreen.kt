@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -35,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -44,11 +44,14 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +86,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.AppSettings
 import com.example.data.model.PersonWithStats
 import com.example.data.model.RecitationPassage
+import com.example.data.model.SurahMeta
 import com.example.data.recitation.AndroidSpeechRecitationManager
 import com.example.data.recitation.MockRecognizer
 import com.example.domain.ArabicFuzzyMatcher
@@ -94,8 +99,10 @@ import com.example.ui.theme.AmiriFontFamily
 fun RecitationScreen(
     settings: AppSettings,
     persons: List<PersonWithStats>,
-    passages: List<RecitationPassage>,
-    onSaveProxyUrl: (String) -> Unit,
+    surahList: List<SurahMeta>,
+    activePassage: RecitationPassage?,
+    isLoadingPassage: Boolean,
+    onSelectSurah: (Int) -> Unit,
     onSaveSessionToPerson: (PersonWithStats, RecitationSessionState) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -114,22 +121,19 @@ fun RecitationScreen(
     val selectedPerson = persons.firstOrNull { it.id == selectedPersonId }
     val latestSelectedPerson by rememberUpdatedState(selectedPerson)
 
-    var selectedSurahNumber by remember(passages) {
-        mutableIntStateOf(passages.firstOrNull()?.surahNumber ?: 1)
-    }
-    val selectedPassage = passages.firstOrNull { it.surahNumber == selectedSurahNumber }
-        ?: passages.firstOrNull()
+    val selectedPassage = activePassage
+    var showSurahPicker by remember { mutableStateOf(false) }
 
-    var fromAyah by remember(selectedPassage) {
+    var fromAyah by remember(selectedPassage?.surahNumber) {
         mutableIntStateOf(selectedPassage?.ayahs?.firstOrNull()?.number ?: 1)
     }
-    var toAyah by remember(selectedPassage) {
+    var toAyah by remember(selectedPassage?.surahNumber) {
         mutableIntStateOf(selectedPassage?.ayahs?.lastOrNull()?.number ?: 1)
     }
 
     var session by remember(selectedPassage, fromAyah, toAyah) {
         mutableStateOf(
-            if (selectedPassage != null) {
+            if (selectedPassage != null && selectedPassage.ayahs.isNotEmpty()) {
                 ArabicFuzzyMatcher.createSession(
                     surahName = selectedPassage.surahName,
                     ayahs = selectedPassage.ayahs,
@@ -145,33 +149,52 @@ fun RecitationScreen(
 
     var isListening by remember { mutableStateOf(false) }
     var liveTranscript by remember { mutableStateOf("") }
-    var speechStatus by remember { mutableStateOf("اضغط على زر الميكروفون للتسميع المباشر بالعربية (ar-SA) دون أي مفاتيح.") }
+    var speechStatus by remember { mutableStateOf("اضغط على زر الميكروفون للتسميع المباشر بمحرك الجهاز (ar-SA).") }
     var sessionSaved by remember(selectedPassage, fromAyah, toAyah) { mutableStateOf(false) }
     val latestSessionSaved by rememberUpdatedState(sessionSaved)
 
     var spokenInput by remember { mutableStateOf("") }
     var showSimulatorPanel by remember { mutableStateOf(false) }
-    var showProxyConfig by remember { mutableStateOf(false) }
-    var proxyUrlDraft by remember(settings.recitationProxyUrl) {
-        mutableStateOf(settings.recitationProxyUrl)
-    }
+
+    var utteranceStartCursor by remember(selectedPassage, fromAyah, toAyah) { mutableIntStateOf(0) }
+    val latestUtteranceStartCursor by rememberUpdatedState(utteranceStartCursor)
 
     // Built-in Android SpeechRecognizer controller (ar-SA, continuous, partial + final)
     val speechManager = remember(context) {
         AndroidSpeechRecitationManager(
             context = context,
-            onNewSpokenText = { rawTranscript, newTokens, _ ->
-                liveTranscript = rawTranscript
-                if (newTokens.isNotEmpty() && !latestSession.isComplete) {
-                    val updated = ArabicFuzzyMatcher.processSpokenInput(
+            onPartialTranscript = { rawPartial ->
+                liveTranscript = rawPartial
+                if (!latestSession.isComplete) {
+                    val updated = ArabicFuzzyMatcher.processPartialResult(
                         state = latestSession,
-                        spokenText = newTokens.joinToString(" ")
+                        partialTranscript = rawPartial,
+                        similarityThreshold = 0.72,
+                        windowSize = 3,
+                        stabilityThreshold = 2
                     )
                     session = updated
                 }
             },
+            onFinalTokens = { rawFinal, _ ->
+                liveTranscript = rawFinal
+                if (!latestSession.isComplete) {
+                    val updated = ArabicFuzzyMatcher.processFinalFallback(
+                        state = latestSession,
+                        finalTranscript = rawFinal,
+                        utteranceStartCursor = latestUtteranceStartCursor
+                    )
+                    session = updated
+                    utteranceStartCursor = updated.cursorIndex
+                } else {
+                    utteranceStartCursor = latestSession.cursorIndex
+                }
+            },
             onListeningStateChanged = { listening ->
                 isListening = listening
+                if (listening) {
+                    utteranceStartCursor = latestSession.cursorIndex
+                }
             },
             onStatusMessage = { msg ->
                 speechStatus = msg
@@ -299,6 +322,34 @@ fun RecitationScreen(
                 }
             }
 
+            // Verified Local Database Reference Notice (All 114 Surahs)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("recitation_scope_notice"),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Outlined.Security,
+                        contentDescription = "توثيق محلي",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "المرجع النصي المخفي: digital-khatt-v2.db (جميع السور الـ 114 — دون عرض صفحات المصحف). يعمل التسميع بمحرك الجهاز (SpeechRecognizer) فقط دون أي مفاتيح أو خوادم خارجية.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
             // Person Selector
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -331,24 +382,66 @@ fun RecitationScreen(
                 }
             }
 
-            // Passage & Ayah Range Selector
-            if (selectedPassage != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Passage & Ayah Range Selector (All 114 Surahs from digital-khatt-v2.db)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        "اختر السورة والمقطع:",
+                        "اختر السورة (1 - 114) والمقطع:",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(passages, key = { it.surahNumber }) { p ->
-                            FilterChip(
-                                selected = p.surahNumber == selectedPassage.surahNumber,
-                                onClick = { selectedSurahNumber = p.surahNumber },
-                                label = { Text("سورة ${p.surahName}") },
-                                modifier = Modifier.testTag("recite_surah_${p.surahNumber}")
-                            )
-                        }
+                    FilledTonalButton(
+                        onClick = { showSurahPicker = true },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_surah_picker_button")
+                    ) {
+                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (selectedPassage != null) "${selectedPassage.surahNumber}. سورة ${selectedPassage.surahName}"
+                            else "اختيار سورة"
+                        )
                     }
+                }
+                val quickSurahs = remember(surahList) {
+                    surahList.filter { it.number in listOf(1, 2, 18, 36, 55, 67, 103, 108, 109, 110, 112, 113, 114) }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(quickSurahs, key = { it.number }) { meta ->
+                        FilterChip(
+                            selected = meta.number == selectedPassage?.surahNumber,
+                            onClick = { onSelectSurah(meta.number) },
+                            label = { Text("${meta.number}. ${meta.name}") },
+                            modifier = Modifier.testTag("recite_surah_${meta.number}")
+                        )
+                    }
+                }
+            }
+
+            if (isLoadingPassage) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("جاري قراءة السورة من digital-khatt-v2.db...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            if (selectedPassage != null && selectedPassage.ayahs.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -381,6 +474,7 @@ fun RecitationScreen(
                                 toAyah
                             )
                             sessionSaved = false
+                            utteranceStartCursor = 0
                             speechStatus = "تمت إعادة تعيين المقطع — اضغط الميكروفون للبدء."
                         }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -577,6 +671,30 @@ fun RecitationScreen(
                                 .height(7.dp)
                                 .clip(RoundedCornerShape(50))
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "نسبة الكلمات التي كُشفت في وقتها (نتائج جزئية ثابتة):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.testTag("on_time_reveal_badge")
+                            ) {
+                                Text(
+                                    text = "${session.onTimeRevealPercent}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (session.lastFeedback.isNotBlank()) {
                             Text(
                                 text = session.lastFeedback,
@@ -786,70 +904,73 @@ fun RecitationScreen(
                     }
                 }
             }
+        }
+    }
 
-            // Collapsible HTTPS Proxy Server Settings (zero API keys!)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+    if (showSurahPicker) {
+        var surahQuery by remember { mutableStateOf("") }
+        val filteredSurahs = remember(surahList, surahQuery) {
+            val q = surahQuery.trim()
+            if (q.isEmpty()) surahList
+            else surahList.filter { it.name.contains(q) || it.number.toString() == q }
+        }
+        AlertDialog(
+            onDismissRequest = { showSurahPicker = false },
+            title = { Text("اختيار سورة للتسميع (1 - 114)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = surahQuery,
+                        onValueChange = { surahQuery = it },
+                        placeholder = { Text("ابحث بالاسم أو الرقم...") },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            Icons.Outlined.Security,
-                            contentDescription = "أمان",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "محرك مدمج دون مفاتيح API (خادم وسيط اختياري)",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { showProxyConfig = !showProxyConfig }) {
-                            Icon(
-                                if (showProxyConfig) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                contentDescription = null
-                            )
-                        }
-                    }
-                    AnimatedVisibility(visible = showProxyConfig) {
-                        Column(
-                            modifier = Modifier.padding(top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "يعمل التسميع تلقائياً بمحرك أندرويد المدمج (SpeechRecognizer) دون أي إعدادات. هذا الخيار متاح فقط إذا رغبت في ربط خادم HTTPS خاص مستقبلاً.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedTextField(
-                                value = proxyUrlDraft,
-                                onValueChange = { proxyUrlDraft = it },
-                                label = { Text("ProxyConfig.RECITATION_ENDPOINT (https://...)") },
-                                leadingIcon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
-                                singleLine = true,
+                        items(filteredSurahs, key = { it.number }) { meta ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (meta.number == selectedPassage?.surahNumber) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("recitation_proxy_input")
-                            )
-                            Button(
-                                onClick = { onSaveProxyUrl(proxyUrlDraft) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("save_proxy_button")
+                                    .clickable {
+                                        onSelectSurah(meta.number)
+                                        showSurahPicker = false
+                                    }
                             ) {
-                                Text("حفظ عنوان الخادم")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${meta.number}. سورة ${meta.name}",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "${meta.ayahCount} آية • ${meta.revelationType}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSurahPicker = false }) { Text("إغلاق") }
             }
-        }
+        )
     }
 }

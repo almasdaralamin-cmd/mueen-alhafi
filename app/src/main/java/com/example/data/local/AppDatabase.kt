@@ -12,9 +12,10 @@ import androidx.room.RoomDatabase
         ForgettingPointEntity::class,
         NawawiMemorizationEntity::class,
         TasbeehLogEntity::class,
-        FavoriteBookEntity::class
+        FavoriteBookEntity::class,
+        UserDhikrEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun nawawiMemorizationDao(): NawawiMemorizationDao
     abstract fun tasbeehDao(): TasbeehDao
     abstract fun favoriteBookDao(): FavoriteBookDao
+    abstract fun userDhikrDao(): UserDhikrDao
 
     companion object {
         @Volatile

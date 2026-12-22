@@ -96,3 +96,18 @@ data class FavoriteBookEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "user_dhikrs")
+data class UserDhikrEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val text: String,
+    val bookName: String,
+    val hadithOrPage: String,
+    val reviewUrl: String,
+    val hadithGrade: String,
+    val gradedBy: String,
+    val userConfirmedReview: Boolean,
+    val statusCode: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+

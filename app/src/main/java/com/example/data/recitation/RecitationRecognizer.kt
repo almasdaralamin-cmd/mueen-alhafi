@@ -3,9 +3,8 @@ package com.example.data.recitation
 import com.example.domain.RecitationSessionState
 
 /**
- * Abstraction for recitation recognition engines.
- * Allows switching seamlessly between offline [MockRecognizer] (airplane mode)
- * and a future authenticated HTTPS proxy client without storing API keys in the APK.
+ * Abstraction for local recitation test simulation (offline mode).
+ * Live recitation uses Android's built-in on-device `SpeechRecognizer` directly.
  */
 interface RecitationRecognizer {
     val engineName: String

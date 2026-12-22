@@ -5,20 +5,27 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.assets.IslamicAssetsRepository
+import com.example.data.assets.VerifiedIslamicDatabase
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppPreferencesRepository
 import com.example.data.model.AppSettings
 import com.example.data.model.CertificateType
 import com.example.data.model.FavoriteBookUi
 import com.example.data.model.HisnBook
+import com.example.data.model.MutashabihaEntry
 import com.example.data.model.MutashabihatBook
 import com.example.data.model.NawawiBook
 import com.example.data.model.PersonCategory
 import com.example.data.model.PersonWithStats
 import com.example.data.model.RecitationPassage
+import com.example.data.model.SurahMeta
 import com.example.data.model.SurahMindMapBook
 import com.example.data.model.TafsirBook
-import com.example.data.recitation.ProxyConfig
+import com.example.data.model.TafsirEntry
+import com.example.data.model.TafsirSource
+import com.example.data.model.UserDhikrStatus
+import com.example.data.model.UserDhikrUi
+import com.example.data.recitation.SafeExternalLinks
 import com.example.data.repository.MueenRepository
 import com.example.domain.RecitationSessionState
 import com.example.pdf.CertificatePdfGenerator
@@ -38,11 +45,19 @@ import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val officialDb = VerifiedIslamicDatabase(application)
+
     private val repository = MueenRepository(
         database = AppDatabase.getInstance(application),
         preferences = AppPreferencesRepository(application),
-        assetsRepository = IslamicAssetsRepository(application)
+        assetsRepository = IslamicAssetsRepository(application),
+        officialDb = officialDb
     )
+
+    override fun onCleared() {
+        super.onCleared()
+        officialDb.close()
+    }
 
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .stateIn(
@@ -73,6 +88,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
+    val userDhikrs: StateFlow<List<UserDhikrUi>> = repository.userDhikrsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     private val _hisnBook = MutableStateFlow<HisnBook?>(null)
     val hisnBook: StateFlow<HisnBook?> = _hisnBook.asStateFlow()
 
@@ -90,6 +112,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _recitationPassages = MutableStateFlow<List<RecitationPassage>>(emptyList())
     val recitationPassages: StateFlow<List<RecitationPassage>> = _recitationPassages.asStateFlow()
+
+    private val _surahList = MutableStateFlow<List<SurahMeta>>(emptyList())
+    val surahList: StateFlow<List<SurahMeta>> = _surahList.asStateFlow()
+
+    private val _activeRecitationPassage = MutableStateFlow<RecitationPassage?>(null)
+    val activeRecitationPassage: StateFlow<RecitationPassage?> = _activeRecitationPassage.asStateFlow()
+
+    private val _isLoadingRecitationPassage = MutableStateFlow(false)
+    val isLoadingRecitationPassage: StateFlow<Boolean> = _isLoadingRecitationPassage.asStateFlow()
+
+    private val _activeSurahOverview = MutableStateFlow<Map<Int, Pair<String, String>>>(emptyMap())
+    val activeSurahOverview: StateFlow<Map<Int, Pair<String, String>>> = _activeSurahOverview.asStateFlow()
+
+    private val _officialPhrases = MutableStateFlow<List<MutashabihaEntry>>(emptyList())
+    val officialPhrases: StateFlow<List<MutashabihaEntry>> = _officialPhrases.asStateFlow()
+
+    private val _isLoadingPhrases = MutableStateFlow(false)
+    val isLoadingPhrases: StateFlow<Boolean> = _isLoadingPhrases.asStateFlow()
+
+    private val _selectedTafsirSource = MutableStateFlow(TafsirSource.FILE_AR_TAFSIR_MUYASSAR)
+    val selectedTafsirSource: StateFlow<TafsirSource> = _selectedTafsirSource.asStateFlow()
+
+    private val _selectedTafsirSurah = MutableStateFlow(1)
+    val selectedTafsirSurah: StateFlow<Int> = _selectedTafsirSurah.asStateFlow()
+
+    private val _tafsirEntries = MutableStateFlow<List<TafsirEntry>>(emptyList())
+    val tafsirEntries: StateFlow<List<TafsirEntry>> = _tafsirEntries.asStateFlow()
+
+    private val _isLoadingTafsir = MutableStateFlow(false)
+    val isLoadingTafsir: StateFlow<Boolean> = _isLoadingTafsir.asStateFlow()
 
     private val _dhikrRemainingCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val dhikrRemainingCounts: StateFlow<Map<String, Int>> = _dhikrRemainingCounts.asStateFlow()
@@ -114,12 +166,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val tafsir = repository.loadTafsirMuyassar()
                 val passages = repository.loadRecitationPassages()
 
+                val metas = mindMaps.surahs.map {
+                    SurahMeta(
+                        number = it.number,
+                        name = it.name,
+                        ayahCount = it.ayahCount,
+                        revelationType = it.revelationType
+                    )
+                }
+                val nameMap = metas.associate { it.number to it.name }
+
                 _hisnBook.value = hisn
                 _nawawiBook.value = nawawi
                 _mindMapBook.value = mindMaps
                 _mutashabihatBook.value = mutashabihat
                 _tafsirBook.value = tafsir
                 _recitationPassages.value = passages
+                _surahList.value = metas
 
                 val initialCounts = buildMap {
                     hisn.categories.forEach { cat ->
@@ -127,9 +190,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _dhikrRemainingCounts.value = initialCounts
+
+                // Load Surah 1 from official digital-khatt-v2.db and Surah 1 tafsir immediately
+                if (metas.isNotEmpty()) {
+                    loadRecitationSurah(1)
+                    loadTafsirForSurah(1, _selectedTafsirSource.value)
+                    loadSurahOverview(1)
+                    loadPhrasesIndex(nameMap)
+                }
             }.onFailure {
                 _messages.tryEmit("تعذر تحميل بعض ملفات البيانات الموثقة المحلية.")
             }
+        }
+    }
+
+    fun loadRecitationSurah(surahNumber: Int) {
+        val meta = _surahList.value.firstOrNull { it.number == surahNumber } ?: return
+        viewModelScope.launch {
+            _isLoadingRecitationPassage.value = true
+            runCatching {
+                _activeRecitationPassage.value = repository.loadOfficialSurahPassage(
+                    surahNumber = meta.number,
+                    surahName = meta.name
+                )
+            }.onFailure {
+                _messages.tryEmit("تعذر قراءة سورة ${meta.name} من ملف digital-khatt-v2.db.")
+            }
+            _isLoadingRecitationPassage.value = false
+        }
+    }
+
+    fun loadSurahOverview(surahNumber: Int) {
+        if (_activeSurahOverview.value.containsKey(surahNumber)) return
+        viewModelScope.launch {
+            runCatching {
+                val overview = repository.loadOfficialSurahOverview(surahNumber)
+                if (overview != null) {
+                    _activeSurahOverview.value = _activeSurahOverview.value + (surahNumber to overview)
+                }
+            }
+        }
+    }
+
+    fun loadTafsirForSurah(surahNumber: Int, source: TafsirSource = _selectedTafsirSource.value) {
+        val meta = _surahList.value.firstOrNull { it.number == surahNumber } ?: return
+        _selectedTafsirSurah.value = surahNumber
+        _selectedTafsirSource.value = source
+        viewModelScope.launch {
+            _isLoadingTafsir.value = true
+            runCatching {
+                _tafsirEntries.value = repository.loadOfficialTafsirForSurah(source, meta)
+            }.onFailure {
+                _messages.tryEmit("تعذر قراءة التفسير من ${source.fileName}.")
+            }
+            _isLoadingTafsir.value = false
+        }
+    }
+
+    fun selectTafsirSource(source: TafsirSource) {
+        loadTafsirForSurah(_selectedTafsirSurah.value, source)
+    }
+
+    fun searchOfficialTafsir(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            loadTafsirForSurah(_selectedTafsirSurah.value, _selectedTafsirSource.value)
+            return
+        }
+        val names = _surahList.value.associate { it.number to it.name }
+        viewModelScope.launch {
+            _isLoadingTafsir.value = true
+            runCatching {
+                _tafsirEntries.value = repository.searchOfficialTafsir(
+                    source = _selectedTafsirSource.value,
+                    query = trimmed,
+                    surahNames = names
+                )
+            }
+            _isLoadingTafsir.value = false
+        }
+    }
+
+    private fun loadPhrasesIndex(nameMap: Map<Int, String>) {
+        if (_officialPhrases.value.isNotEmpty() || _isLoadingPhrases.value) return
+        viewModelScope.launch {
+            _isLoadingPhrases.value = true
+            runCatching {
+                _officialPhrases.value = repository.loadOfficialPhrasesMutashabihat(nameMap)
+            }.onFailure {
+                _messages.tryEmit("تعذر قراءة فهرس المتشابهات phrases.json.")
+            }
+            _isLoadingPhrases.value = false
         }
     }
 
@@ -226,24 +377,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveRecitationProxyUrl(url: String) {
-        val trimmed = url.trim()
-        if (trimmed.isNotEmpty() && !ProxyConfig.isValidHttpsUrl(trimmed)) {
-            _messages.tryEmit("يرجى إدخال رابط HTTPS آمن وصحيح (مثال: https://example.com).")
-            return
-        }
-        viewModelScope.launch {
-            repository.saveRecitationProxyUrl(trimmed)
-            _messages.tryEmit("تم حفظ عنوان الخادم الوسيط بأمان.")
-        }
-    }
-
     fun addFavoriteBook(title: String, author: String, url: String) {
         if (title.isBlank()) {
             _messages.tryEmit("يرجى إدخال عنوان الكتاب.")
             return
         }
-        if (!ProxyConfig.isValidHttpsUrl(url)) {
+        if (!SafeExternalLinks.isValidHttpsUrl(url)) {
             _messages.tryEmit("يُسمح فقط بحفظ الروابط الآمنة التي تبدأ بـ https://.")
             return
         }
@@ -262,6 +401,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteFavoriteBook(id)
             _messages.tryEmit("تم حذف الكتاب من المفضلة.")
+        }
+    }
+
+    fun addUserDhikr(
+        text: String,
+        bookName: String,
+        hadithOrPage: String,
+        reviewUrl: String,
+        hadithGrade: String,
+        gradedBy: String,
+        userConfirmedReview: Boolean
+    ) {
+        if (text.isBlank()) {
+            _messages.tryEmit("يرجى إدخال نص الذكر أولاً.")
+            return
+        }
+        val cleanUrl = reviewUrl.trim()
+        if (cleanUrl.isNotEmpty() && !SafeExternalLinks.isAllowedDhikrReviewUrl(cleanUrl)) {
+            _messages.tryEmit("رابط المراجعة يُقبل فقط عبر https:// من: dorar.net أو shamela.ws أو sunnah.com.")
+            return
+        }
+        viewModelScope.launch {
+            val status = repository.addUserDhikr(
+                text = text,
+                bookName = bookName,
+                hadithOrPage = hadithOrPage,
+                reviewUrl = cleanUrl,
+                hadithGrade = hadithGrade,
+                gradedBy = gradedBy,
+                userConfirmedReview = userConfirmedReview
+            )
+            if (status == UserDhikrStatus.VERIFIED) {
+                _messages.tryEmit("حُفظ الذكر بحالة \"موثقة\" (بحسب ما أدخلته) وأُضيف للمسبحة.")
+            } else {
+                _messages.tryEmit("حُفظ الذكر في قائمة \"قيد المراجعة\" ولا يدخل ورد الأذكار حتى تكتمل الشروط.")
+            }
+        }
+    }
+
+    fun updateUserDhikr(
+        id: Long,
+        text: String,
+        bookName: String,
+        hadithOrPage: String,
+        reviewUrl: String,
+        hadithGrade: String,
+        gradedBy: String,
+        userConfirmedReview: Boolean
+    ) {
+        if (text.isBlank()) {
+            _messages.tryEmit("يرجى إدخال نص الذكر أولاً.")
+            return
+        }
+        val cleanUrl = reviewUrl.trim()
+        if (cleanUrl.isNotEmpty() && !SafeExternalLinks.isAllowedDhikrReviewUrl(cleanUrl)) {
+            _messages.tryEmit("رابط المراجعة يُقبل فقط عبر https:// من: dorar.net أو shamela.ws أو sunnah.com.")
+            return
+        }
+        viewModelScope.launch {
+            val status = repository.updateUserDhikr(
+                id = id,
+                text = text,
+                bookName = bookName,
+                hadithOrPage = hadithOrPage,
+                reviewUrl = cleanUrl,
+                hadithGrade = hadithGrade,
+                gradedBy = gradedBy,
+                userConfirmedReview = userConfirmedReview
+            )
+            if (status == UserDhikrStatus.VERIFIED) {
+                _messages.tryEmit("تم التحديث: الحالة الآن \"موثقة\" بحسب ما أدخلته.")
+            } else {
+                _messages.tryEmit("تم التحديث: ما زال الذكر في قائمة \"قيد المراجعة\".")
+            }
+        }
+    }
+
+    fun deleteUserDhikr(id: Long) {
+        viewModelScope.launch {
+            repository.deleteUserDhikr(id)
+            _messages.tryEmit("تم حذف الذكر المضاف.")
         }
     }
 

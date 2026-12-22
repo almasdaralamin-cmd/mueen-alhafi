@@ -5,9 +5,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * A single tokenized word belonging to a recitation passage.
- */
 data class RecitationWord(
     val index: Int,
     val ayahNumber: Int,
@@ -15,18 +12,16 @@ data class RecitationWord(
     val normalizedText: String
 )
 
-/**
- * Represents a mistake or hint recorded during a recitation session.
- */
 data class RecitationMistake(
     val wordIndex: Int,
     val ayahNumber: Int,
     val expectedWord: String,
-    val mistakeType: String // "نسيان" (hint/skipped) or "تردد" (mismatch)
+    val mistakeType: String
 )
 
 /**
  * Immutable session state for Tartil-style progressive reveal recitation.
+ * Tracks a 2-consecutive-partial-result stability gate and on-time partial reveal ratio.
  */
 data class RecitationSessionState(
     val surahName: String,
@@ -36,7 +31,13 @@ data class RecitationSessionState(
     val hintedIndices: Set<Int> = emptySet(),
     val skippedIndices: Set<Int> = emptySet(),
     val mistakes: List<RecitationMistake> = emptyList(),
-    val lastFeedback: String = ""
+    val lastFeedback: String = "",
+    // 2-consecutive-partial stability tracking
+    val partialPendingIndex: Int = -1,
+    val partialPendingCount: Int = 0,
+    // Metrics for on-time reveal rate
+    val partialRevealedIndices: Set<Int> = emptySet(),
+    val finalRevealedIndices: Set<Int> = emptySet()
 ) {
     val isComplete: Boolean get() = words.isNotEmpty() && cursorIndex >= words.size
 
@@ -49,23 +50,26 @@ data class RecitationSessionState(
                 .roundToInt()
                 .coerceIn(0, 100)
         }
+
+    /**
+     * Percentage of revealed words that were caught and revealed immediately
+     * via streaming partial results (after 2 consecutive stable matches).
+     */
+    val onTimeRevealPercent: Int
+        get() {
+            if (revealedIndices.isEmpty()) return 0
+            return ((partialRevealedIndices.size.toDouble() / revealedIndices.size.toDouble()) * 100.0)
+                .roundToInt()
+                .coerceIn(0, 100)
+        }
 }
 
-/**
- * Pure Kotlin Arabic fuzzy matching engine for testing word recall in recitation sessions.
- * Removes diacritics/tashkeel, unifies letter variants, supports Levenshtein similarity,
- * and handles skipped words cleanly without losing sync.
- */
 object ArabicFuzzyMatcher {
 
     private val DIACRITICS_REGEX = Regex("[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
     private val NON_ARABIC_LETTERS_REGEX = Regex("[^\u0621-\u064A0-9\\s]")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
-    /**
-     * Normalizes Arabic text for comparison by removing tashkeel, tatweel, punctuation,
-     * and unifying Alef/Ya/Hamza/Ta-Marbuta forms.
-     */
     fun normalizeArabic(input: String): String {
         if (input.isBlank()) return ""
         return input
@@ -83,9 +87,6 @@ object ArabicFuzzyMatcher {
             .trim()
     }
 
-    /**
-     * Builds a fresh recitation session state from a selected range of Ayahs.
-     */
     fun createSession(
         surahName: String,
         ayahs: List<RecitationAyah>,
@@ -114,9 +115,6 @@ object ArabicFuzzyMatcher {
         return RecitationSessionState(surahName = surahName, words = words)
     }
 
-    /**
-     * Returns normalized Levenshtein similarity in [0.0, 1.0].
-     */
     fun similarity(a: String, b: String): Double {
         val na = normalizeArabic(a)
         val nb = normalizeArabic(b)
@@ -128,10 +126,157 @@ object ArabicFuzzyMatcher {
     }
 
     /**
-     * Processes one or more spoken Arabic words against the current recitation cursor.
-     * Supports:
-     * - Exact & fuzzy matching (threshold >= 0.72)
-     * - Look-ahead recovery for skipped words (up to [maxSkip] words ahead)
+     * Evaluates a live streaming partial transcript against expected words from [cursorIndex]
+     * using a 3-word window (ignoring tashkeel).
+     *
+     * A word is revealed immediately ONLY once it remains stably matched in
+     * **2 consecutive partial results** ([stabilityThreshold] = 2).
+     */
+    fun processPartialResult(
+        state: RecitationSessionState,
+        partialTranscript: String,
+        similarityThreshold: Double = 0.72,
+        windowSize: Int = 3,
+        stabilityThreshold: Int = 2
+    ): RecitationSessionState {
+        if (state.isComplete) return state
+        val tokens = normalizeArabic(partialTranscript)
+            .split(WHITESPACE_REGEX)
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return state
+
+        val cursor = state.cursorIndex
+        val maxIndex = min(state.words.lastIndex, cursor + windowSize - 1)
+        // Prefer matching the current cursor word first if it appears in the recent tokens
+        var bestIdx = -1
+        var bestScore = 0.0
+        val recentTokens = tokens.takeLast(windowSize)
+        val cursorWord = state.words[cursor].normalizedText
+        val cursorMatch = recentTokens.any { similarity(it, cursorWord) >= similarityThreshold }
+        if (cursorMatch) {
+            bestIdx = cursor
+            bestScore = 1.0
+        } else {
+            val tailToken = tokens.last()
+            for (idx in cursor..maxIndex) {
+                val score = similarity(tailToken, state.words[idx].normalizedText)
+                val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.78)
+                if (score >= needed && score > bestScore) {
+                    bestScore = score
+                    bestIdx = idx
+                }
+            }
+            if (bestIdx == -1) {
+                for (token in recentTokens) {
+                    for (idx in cursor..maxIndex) {
+                        val score = similarity(token, state.words[idx].normalizedText)
+                        val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.78)
+                        if (score >= needed) {
+                            bestIdx = idx
+                            bestScore = score
+                            break
+                        }
+                    }
+                    if (bestIdx != -1) break
+                }
+            }
+        }
+
+        if (bestIdx == -1) {
+            // No match in the 3-word window — reset pending streak without logging false hesitation
+            return state.copy(partialPendingIndex = -1, partialPendingCount = 0)
+        }
+
+        val newCount = if (state.partialPendingIndex == bestIdx) state.partialPendingCount + 1 else 1
+        if (newCount < stabilityThreshold) {
+            // First hit — wait for a 2nd consecutive partial confirmation before revealing
+            return state.copy(
+                partialPendingIndex = bestIdx,
+                partialPendingCount = newCount,
+                lastFeedback = "جاري تثبيت الكلمة: ${state.words[bestIdx].displayText}..."
+            )
+        }
+
+        // Stabilized in 2 consecutive partial results — reveal immediately!
+        val newlySkipped = if (bestIdx > cursor) (cursor until bestIdx).toSet() else emptySet()
+        val newMistakes = newlySkipped.map { idx ->
+            val missed = state.words[idx]
+            RecitationMistake(
+                wordIndex = idx,
+                ayahNumber = missed.ayahNumber,
+                expectedWord = missed.displayText,
+                mistakeType = "نسيان"
+            )
+        }
+        return state.copy(
+            cursorIndex = bestIdx + 1,
+            revealedIndices = state.revealedIndices + newlySkipped + bestIdx,
+            skippedIndices = state.skippedIndices + newlySkipped,
+            mistakes = state.mistakes + newMistakes,
+            partialRevealedIndices = state.partialRevealedIndices + bestIdx,
+            partialPendingIndex = -1,
+            partialPendingCount = 0,
+            lastFeedback = if (newlySkipped.isEmpty()) {
+                "كُشفت فوراً: ${state.words[bestIdx].displayText}"
+            } else {
+                "كُشفت بعد تخطي ${newlySkipped.size} كلمة: ${state.words[bestIdx].displayText}"
+            }
+        )
+    }
+
+    /**
+     * Reconciles a finalized utterance against words revealed during the same utterance
+     * by partial results, forwarding only any trailing words not yet revealed.
+     */
+    fun processFinalFallback(
+        state: RecitationSessionState,
+        finalTranscript: String,
+        utteranceStartCursor: Int,
+        similarityThreshold: Double = 0.72,
+        maxSkip: Int = 3
+    ): RecitationSessionState {
+        if (state.isComplete) return state
+        val tokens = normalizeArabic(finalTranscript)
+            .split(WHITESPACE_REGEX)
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return state
+
+        // Skip leading tokens that already align with words revealed between utteranceStartCursor and cursorIndex
+        val safeStart = utteranceStartCursor.coerceIn(0, state.cursorIndex)
+        var wordPtr = safeStart
+        var tokenPtr = 0
+        while (wordPtr < state.cursorIndex && tokenPtr < tokens.size) {
+            val score = similarity(tokens[tokenPtr], state.words[wordPtr].normalizedText)
+            if (score >= similarityThreshold) {
+                wordPtr++
+                tokenPtr++
+            } else {
+                // Allow minor recognizer drift for an already-revealed word
+                if (wordPtr + 1 < state.cursorIndex &&
+                    similarity(tokens[tokenPtr], state.words[wordPtr + 1].normalizedText) >= 0.78
+                ) {
+                    wordPtr += 2
+                    tokenPtr++
+                } else {
+                    break
+                }
+            }
+        }
+
+        val remaining = tokens.drop(tokenPtr)
+        if (remaining.isEmpty()) {
+            return state.copy(partialPendingIndex = -1, partialPendingCount = 0)
+        }
+        return processSpokenInput(
+            state = state,
+            spokenText = remaining.joinToString(" "),
+            similarityThreshold = similarityThreshold,
+            maxSkip = maxSkip
+        )
+    }
+
+    /**
+     * Processes one or more finalized spoken Arabic words against the current cursor.
      */
     fun processSpokenInput(
         state: RecitationSessionState,
@@ -145,7 +290,7 @@ object ArabicFuzzyMatcher {
 
         if (tokens.isEmpty() || state.isComplete) return state
 
-        var current = state
+        var current = state.copy(partialPendingIndex = -1, partialPendingCount = 0)
         for (token in tokens) {
             if (current.isComplete) break
             current = matchSingleToken(current, token, similarityThreshold, maxSkip)
@@ -167,11 +312,11 @@ object ArabicFuzzyMatcher {
             return state.copy(
                 cursorIndex = cursor + 1,
                 revealedIndices = state.revealedIndices + cursor,
+                finalRevealedIndices = state.finalRevealedIndices + cursor,
                 lastFeedback = "أحسنت! مطابقة صحيحة: ${expected.displayText}"
             )
         }
 
-        // Look ahead to handle skipped words gracefully
         val searchEnd = min(state.words.lastIndex, cursor + maxSkip)
         for (lookAhead in (cursor + 1)..searchEnd) {
             val candidate = state.words[lookAhead]
@@ -191,13 +336,13 @@ object ArabicFuzzyMatcher {
                     cursorIndex = lookAhead + 1,
                     revealedIndices = state.revealedIndices + newlySkipped + lookAhead,
                     skippedIndices = state.skippedIndices + newlySkipped,
+                    finalRevealedIndices = state.finalRevealedIndices + lookAhead,
                     mistakes = state.mistakes + newMistakes,
                     lastFeedback = "تم تخطي ${newlySkipped.size} كلمة والوصول إلى: ${candidate.displayText}"
                 )
             }
         }
 
-        // No match within look-ahead window -> record hesitation mistake without advancing cursor
         val mistake = RecitationMistake(
             wordIndex = cursor,
             ayahNumber = expected.ayahNumber,
@@ -211,9 +356,6 @@ object ArabicFuzzyMatcher {
         )
     }
 
-    /**
-     * Reveals the next expected word and logs it automatically as a forgetting mistake ("نسيان").
-     */
     fun applyHint(state: RecitationSessionState): RecitationSessionState {
         if (state.isComplete) return state
         val cursor = state.cursorIndex
@@ -230,6 +372,8 @@ object ArabicFuzzyMatcher {
             revealedIndices = state.revealedIndices + cursor,
             hintedIndices = state.hintedIndices + cursor,
             mistakes = if (alreadyLogged) state.mistakes else state.mistakes + mistake,
+            partialPendingIndex = -1,
+            partialPendingCount = 0,
             lastFeedback = "تلميح (الآية ${word.ayahNumber}): ${word.displayText}"
         )
     }

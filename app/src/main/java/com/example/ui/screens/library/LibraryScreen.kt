@@ -3,6 +3,7 @@ package com.example.ui.screens.library
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,7 +31,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,23 +57,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.FavoriteBookUi
-import com.example.data.model.TafsirBook
+import com.example.data.model.SurahMeta
 import com.example.data.model.TafsirEntry
-import com.example.data.recitation.ProxyConfig
+import com.example.data.model.TafsirSource
+import com.example.data.recitation.SafeExternalLinks
 import com.example.ui.components.SanctuaryEmptyState
 import com.example.ui.components.SourceReferenceBanner
-import com.example.ui.theme.AmiriFontFamily
 
 @Composable
 fun LibraryScreen(
-    tafsirBook: TafsirBook?,
+    surahList: List<SurahMeta>,
+    selectedSource: TafsirSource,
+    selectedSurahNumber: Int,
+    tafsirEntries: List<TafsirEntry>,
+    isLoadingTafsir: Boolean,
+    onSelectSource: (TafsirSource) -> Unit,
+    onSelectSurah: (Int) -> Unit,
+    onSearchTafsir: (String) -> Unit,
     favoriteBooks: List<FavoriteBookUi>,
     onAddFavoriteBook: (title: String, author: String, url: String) -> Unit,
     onDeleteFavoriteBook: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedSubTab by remember { mutableIntStateOf(0) }
-    val titles = listOf("التفسير الميسر", "المكتبة الشاملة", "المصادر")
+    val titles = listOf("التفسير الموثّق", "المكتبة الشاملة", "المصادر")
 
     Column(
         modifier = modifier
@@ -98,7 +109,16 @@ fun LibraryScreen(
         }
 
         when (selectedSubTab) {
-            0 -> TafsirMuyassarTab(tafsirBook)
+            0 -> OfficialTafsirTab(
+                surahList = surahList,
+                selectedSource = selectedSource,
+                selectedSurahNumber = selectedSurahNumber,
+                entries = tafsirEntries,
+                isLoading = isLoadingTafsir,
+                onSelectSource = onSelectSource,
+                onSelectSurah = onSelectSurah,
+                onSearch = onSearchTafsir
+            )
             1 -> ShamelaBooksTab(
                 favoriteBooks = favoriteBooks,
                 onAddBook = onAddFavoriteBook,
@@ -110,47 +130,161 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun TafsirMuyassarTab(tafsirBook: TafsirBook?) {
-    if (tafsirBook == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("جاري تحميل التفسير الميسر...", style = MaterialTheme.typography.bodyLarge)
-        }
-        return
-    }
-
+private fun OfficialTafsirTab(
+    surahList: List<SurahMeta>,
+    selectedSource: TafsirSource,
+    selectedSurahNumber: Int,
+    entries: List<TafsirEntry>,
+    isLoading: Boolean,
+    onSelectSource: (TafsirSource) -> Unit,
+    onSelectSurah: (Int) -> Unit,
+    onSearch: (String) -> Unit
+) {
     var search by remember { mutableStateOf("") }
-    val filtered = remember(tafsirBook, search) {
-        if (search.isBlank()) tafsirBook.entries
-        else tafsirBook.entries.filter {
-            it.surahName.contains(search.trim()) ||
-                it.ayahSnippet.contains(search.trim()) ||
-                it.tafsir.contains(search.trim())
-        }
-    }
+    var showSurahPicker by remember { mutableStateOf(false) }
+    val activeMeta = surahList.firstOrNull { it.number == selectedSurahNumber }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            placeholder = { Text("ابحث في التفسير الميسر أو اسم السورة...") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "بحث") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("tafsir_search_input")
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Source database switcher (both official uploaded DBs)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filtered, key = { it.id }) { entry ->
-                TafsirCard(entry)
+            items(TafsirSource.entries) { src ->
+                FilterChip(
+                    selected = src == selectedSource,
+                    onClick = { onSelectSource(src) },
+                    label = { Text(src.labelAr, maxLines = 1) },
+                    modifier = Modifier.testTag("tafsir_source_${src.code}")
+                )
             }
         }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (activeMeta != null) "${activeMeta.number}. سورة ${activeMeta.name} (${entries.size} مدخل)"
+                else "التفسير الموثق",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FilledTonalButton(
+                onClick = { showSurahPicker = true },
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("tafsir_surah_picker_button")
+            ) {
+                Text("تغيير السورة (1-114)")
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("ابحث في 6236 آية...") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "بحث") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("tafsir_search_input")
+            )
+            Button(
+                onClick = { onSearch(search) },
+                modifier = Modifier
+                    .height(52.dp)
+                    .testTag("tafsir_search_button")
+            ) {
+                Text("بحث")
+            }
+        }
+
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    TafsirCard(entry)
+                }
+            }
+        }
+    }
+
+    if (showSurahPicker) {
+        var q by remember { mutableStateOf("") }
+        val filteredSurahs = remember(surahList, q) {
+            val clean = q.trim()
+            if (clean.isEmpty()) surahList
+            else surahList.filter { it.name.contains(clean) || it.number.toString() == clean }
+        }
+        AlertDialog(
+            onDismissRequest = { showSurahPicker = false },
+            title = { Text("اختيار سورة (1 - 114)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = q,
+                        onValueChange = { q = it },
+                        placeholder = { Text("ابحث بالاسم أو الرقم...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredSurahs, key = { it.number }) { meta ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (meta.number == selectedSurahNumber) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        search = ""
+                                        onSelectSurah(meta.number)
+                                        showSurahPicker = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("${meta.number}. سورة ${meta.name}", style = MaterialTheme.typography.titleSmall)
+                                    Text("${meta.ayahCount} آية", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSurahPicker = false }) { Text("إغلاق") }
+            }
+        )
     }
 }
 
@@ -174,16 +308,17 @@ private fun TafsirCard(entry: TafsirEntry) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "سورة ${entry.surahName}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    text = entry.ayahSnippet,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Text(
-                        text = "الآيات ${entry.ayahRange}",
+                        text = entry.ayahRange,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -191,25 +326,10 @@ private fun TafsirCard(entry: TafsirEntry) {
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = entry.ayahSnippet,
-                    fontFamily = AmiriFontFamily,
-                    fontSize = 18.sp,
-                    lineHeight = 30.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-
             Text(
                 text = entry.tafsir,
                 style = MaterialTheme.typography.bodyMedium,
-                lineHeight = 24.sp,
+                lineHeight = 25.sp,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
@@ -229,7 +349,7 @@ private fun ShamelaBooksTab(
     var showAddDialog by remember { mutableStateOf(false) }
 
     fun openSafeExternalUrl(rawUrl: String) {
-        if (!ProxyConfig.isValidHttpsUrl(rawUrl)) return
+        if (!SafeExternalLinks.isValidHttpsUrl(rawUrl)) return
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -275,7 +395,7 @@ private fun ShamelaBooksTab(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { openSafeExternalUrl(ProxyConfig.buildShamelaSearchUrl(query)) },
+                            onClick = { openSafeExternalUrl(SafeExternalLinks.buildShamelaSearchUrl(query)) },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -402,7 +522,7 @@ private fun ShamelaBooksTab(
                         onAddBook(title, author, url)
                         showAddDialog = false
                     },
-                    enabled = title.isNotBlank() && ProxyConfig.isValidHttpsUrl(url)
+                    enabled = title.isNotBlank() && SafeExternalLinks.isValidHttpsUrl(url)
                 ) {
                     Text("حفظ")
                 }
@@ -417,14 +537,12 @@ private fun ShamelaBooksTab(
 @Composable
 private fun SourcesAndLicensesTab() {
     val sources = listOf(
-        "مصحف المدينة النبوية برواية حفص عن عاصم" to "مجمع الملك فهد لطباعة المصحف الشريف (مقاطع التسميع وفهرس السور الـ 114 — دون عرض صفحات المصحف).",
-        "التفسير الميسر" to "مجمع الملك فهد لطباعة المصحف الشريف — المدينة المنورة.",
-        "المختصر في التفسير" to "مركز تفسير للدراسات القرآنية (مقاصد ومحاور السور المفصّلة).",
-        "البرهان في توجيه متشابه القرآن" to "الإمام محمود بن حمزة الكرماني (ت 505هـ).",
-        "درة التنزيل وغرة التأويل" to "الإمام الخطيب الإسكافي (ت 420هـ).",
-        "حصن المسلم من أذكار الكتاب والسنة" to "الشيخ سعيد بن علي بن وهف القحطاني.",
-        "الأربعون النووية" to "الإمام محيي الدين يحيى بن شرف النووي (ت 676هـ).",
-        "المكتبة الشاملة" to "روابط خارجية آمنة عبر متصفح النظام (https://shamela.ws)."
+        "digital-khatt-v2.db" to "83,668 صفاً (114 سورة / 6,236 آية). يُستخدم كمرجع نصي مخفي للتسميع وفهرسة المتشابهات فقط دون عرض صفحات المصحف.",
+        "ar-tafsir-muyassar.db" to "6,236 آية (جدول tafsir). يحتوي نصياً على وسوم HTML وأقسام «تسمية السورة» و«من مقاصد السورة» لجميع السور الـ 114 (يُعرض كنص عادي دون WebView).",
+        "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db" to "6,236 آية (جدول tafsir). نص عادي مباشر دون وسوم HTML. يُنصح بمراجعة تسمية الملفين لأن محتوى الملفين في assets يبدو متبادلاً.",
+        "phrases.json" to "814 مجموعة تكرار لفظي مفهرسة بأرقام الكلمات (1-based) ومرتبطة مباشرة بقاعدة digital-khatt-v2.db دون تعليق مضاف.",
+        "حصن المسلم (44 ذكراً) والأربعون النووية (42 حديثاً)" to "ملفات مضمّنة محلياً بمراجعها الموثقة داخل التطبيق.",
+        "الأمان والروابط" to "صفر مفاتيح API، صفر خوادم وسيطة، صفر WebView، وحظر الاتصال غير المشفر (usesCleartextTraffic=false). تُفتح الروابط عبر المتصفح الخارجي فقط (https://)."
     )
 
     LazyColumn(
@@ -449,7 +567,7 @@ private fun SourcesAndLicensesTab() {
                         tint = MaterialTheme.colorScheme.secondary
                     )
                     Text(
-                        text = "يلتزم تطبيق مُعين الحافظ بقاعدة التوثيق الإلزامية (source_reference) أسفل كل نص شرعي أو حديثي أو علمي، ويُمنع اختلاق أي نص أو تخريج، ولا يعرض صفحات المصحف داخل التطبيق.",
+                        text = "يُعرض اسم المرجع ورقم الآية أسفل كل مدخل ظاهر مباشرة من قواعد البيانات المرفوعة في assets/ دون أي اختلاق أو تعديل على نص الآيات.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )

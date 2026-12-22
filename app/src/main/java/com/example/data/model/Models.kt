@@ -146,7 +146,6 @@ data class TasbeehPhrase(
 data class AppSettings(
     val teacherName: String = "",
     val halqahName: String = "",
-    val recitationProxyUrl: String = "",
     val activePersonId: Long = -1L,
     val tasbeehDailyCount: Int = 0,
     val tasbeehLifetimeCount: Long = 0L,
@@ -171,7 +170,10 @@ data class SurahMindMap(
     val isDetailed: Boolean,
     val mainTheme: String,
     val branches: List<MindMapBranch>,
-    val sourceReference: String
+    val sourceReference: String,
+    val pageReference: String = "",
+    val isVerified: Boolean = false,
+    val isHidden: Boolean = true
 )
 
 data class SurahMindMapBook(
@@ -192,7 +194,10 @@ data class MutashabihaEntry(
     val surahRefs: String,
     val verses: List<MutashabihaVerse>,
     val rule: String,
-    val sourceReference: String
+    val sourceReference: String,
+    val pageReference: String = "",
+    val isVerified: Boolean = false,
+    val isHidden: Boolean = true
 )
 
 data class MutashabihatBook(
@@ -217,6 +222,26 @@ data class TafsirBook(
     val entries: List<TafsirEntry>
 )
 
+enum class TafsirSource(val code: String, val labelAr: String, val fileName: String) {
+    FILE_AR_TAFSIR_MUYASSAR(
+        code = "ar_muyassar_file",
+        labelAr = "ar-tafsir-muyassar.db (مع مقاصد السور)",
+        fileName = "ar-tafsir-muyassar.db"
+    ),
+    FILE_ARABIC_AL_MUKHTASAR(
+        code = "arabic_mukhtasar_file",
+        labelAr = "arabic-al-mukhtasar.db (نص مباشر)",
+        fileName = "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db"
+    )
+}
+
+data class SurahMeta(
+    val number: Int,
+    val name: String,
+    val ayahCount: Int,
+    val revelationType: String
+)
+
 data class RecitationAyah(
     val number: Int,
     val text: String
@@ -236,4 +261,64 @@ data class FavoriteBookUi(
     val url: String,
     val sourceReference: String
 )
+
+enum class UserDhikrStatus(val code: String, val labelAr: String) {
+    PENDING_REVIEW("PENDING_REVIEW", "قيد المراجعة"),
+    VERIFIED("VERIFIED", "موثقة");
+
+    companion object {
+        fun fromCode(code: String): UserDhikrStatus =
+            entries.firstOrNull { it.code == code } ?: PENDING_REVIEW
+    }
+}
+
+data class UserDhikrUi(
+    val id: Long,
+    val text: String,
+    val bookName: String,
+    val hadithOrPage: String,
+    val reviewUrl: String,
+    val hadithGrade: String,
+    val gradedBy: String,
+    val userConfirmedReview: Boolean,
+    val status: UserDhikrStatus
+) {
+    val isEligibleForWird: Boolean get() = status == UserDhikrStatus.VERIFIED
+    val displayNote: String get() = "أضافه المستخدم، والتوثيق بحسب ما أدخله"
+}
+
+object UserDhikrVerification {
+    private val ACCEPTED_GRADES = setOf("صحيح", "حسن")
+
+    /**
+     * Evaluates strictly according to user-entered fields without judging authenticity:
+     * becomes VERIFIED ONLY when all fields are non-blank, the review URL is an HTTPS link
+     * on dorar.net / shamela.ws / sunnah.com, the grade is exactly "صحيح" or "حسن",
+     * and the user explicitly confirmed reviewing the link themselves.
+     */
+    fun evaluateStatus(
+        text: String,
+        bookName: String,
+        hadithOrPage: String,
+        reviewUrl: String,
+        hadithGrade: String,
+        gradedBy: String,
+        userConfirmedReview: Boolean
+    ): UserDhikrStatus {
+        val allFilled = text.isNotBlank() &&
+            bookName.isNotBlank() &&
+            hadithOrPage.isNotBlank() &&
+            reviewUrl.isNotBlank() &&
+            hadithGrade.isNotBlank() &&
+            gradedBy.isNotBlank()
+        val urlAllowed = com.example.data.recitation.SafeExternalLinks.isAllowedDhikrReviewUrl(reviewUrl)
+        val gradeAccepted = hadithGrade.trim() in ACCEPTED_GRADES
+        return if (allFilled && urlAllowed && gradeAccepted && userConfirmedReview) {
+            UserDhikrStatus.VERIFIED
+        } else {
+            UserDhikrStatus.PENDING_REVIEW
+        }
+    }
+}
+
 

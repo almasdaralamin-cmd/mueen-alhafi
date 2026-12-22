@@ -82,3 +82,19 @@ interface FavoriteBookDao {
     suspend fun deleteById(id: Long)
 }
 
+@Dao
+interface UserDhikrDao {
+    @Query("SELECT * FROM user_dhikrs ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<UserDhikrEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: UserDhikrEntity): Long
+
+    @Update
+    suspend fun update(entity: UserDhikrEntity)
+
+    @Query("DELETE FROM user_dhikrs WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+

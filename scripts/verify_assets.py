@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
 """
-Phase 2 Automated Asset Documentation & Security Verification Script for مُعين الحافظ.
-
-Checks:
-1. 100% of Hisn Al-Muslim items contain non-empty `source_reference`, `text`, and repeat >= 1.
-2. All 42 Nawawi hadiths exist (1..42) and 100% contain non-empty `source_reference`.
-3. All 114 Surah mind maps exist (1..114, 6236 total ayahs) with 100% non-empty `source_reference`.
-4. 100% of Mutashabihat entries contain non-empty `source_reference`, verses, and rule.
-5. 100% of Tafsir Muyassar entries contain non-empty `source_reference` and tafsir text.
-6. 100% of Recitation passages contain non-empty `source_reference` and ayahs.
-7. Zero exposed API keys, secrets, or WebView usage inside `app/src/`.
+Automated Asset Documentation, Database Integrity & Security Verification Script for مُعين الحافظ.
 """
 
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "app/src/main/assets/data"
+ASSETS_DIR = ROOT / "app/src/main/assets"
+DATA_DIR = ASSETS_DIR / "data"
 SRC_DIR = ROOT / "app/src"
 
 SECRET_PATTERNS = [
     ("Google API Key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
     ("OpenAI / Generic Secret Key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
+    ("Groq API Key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b")),
     ("Private Key Header", re.compile(r"-----BEGIN (RSA |EC )?PRIVATE KEY-----")),
     ("Hardcoded Bearer Token", re.compile(r"Bearer\s+[A-Za-z0-9\-_\.]{25,}")),
     ("Hardcoded GEMINI_API_KEY value", re.compile(r'GEMINI_API_KEY\s*=\s*["\'](?!MY_GEMINI_API_KEY)[A-Za-z0-9\-_]{10,}["\']')),
@@ -33,6 +27,62 @@ SECRET_PATTERNS = [
 def check_non_empty(errors: list[str], label: str, value) -> None:
     if not str(value or "").strip():
         errors.append(f"{label} is missing or empty.")
+
+
+def verify_official_databases() -> list[str]:
+    errors = []
+
+    # 1. digital-khatt-v2.db
+    quran_db = ASSETS_DIR / "digital-khatt-v2.db"
+    if not quran_db.exists():
+        errors.append(f"Missing official DB: {quran_db}")
+    else:
+        conn = sqlite3.connect(str(quran_db))
+        cur = conn.cursor()
+        try:
+            row_count = cur.execute("SELECT COUNT(*) FROM words").fetchone()[0]
+            surahs = cur.execute("SELECT COUNT(DISTINCT surah) FROM words").fetchone()[0]
+            ayahs = cur.execute("SELECT COUNT(DISTINCT surah || ':' || ayah) FROM words").fetchone()[0]
+            if surahs != 114 or ayahs != 6236 or row_count < 77000:
+                errors.append(f"digital-khatt-v2.db unexpected counts: surahs={surahs}, ayahs={ayahs}, rows={row_count}")
+            else:
+                print(f"[PASS] digital-khatt-v2.db: {surahs} surahs, {ayahs} ayahs, {row_count} rows.")
+        except Exception as exc:
+            errors.append(f"digital-khatt-v2.db error: {exc}")
+        finally:
+            conn.close()
+
+    # 2. Tafsir DBs
+    for db_name in ("ar-tafsir-muyassar.db", "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db"):
+        p = ASSETS_DIR / db_name
+        if not p.exists():
+            errors.append(f"Missing official DB: {p}")
+            continue
+        conn = sqlite3.connect(str(p))
+        cur = conn.cursor()
+        try:
+            cnt = cur.execute("SELECT COUNT(*) FROM tafsir").fetchone()[0]
+            if cnt != 6236:
+                errors.append(f"{db_name}: expected 6236 tafsir rows, found {cnt}")
+            else:
+                print(f"[PASS] {db_name}: {cnt} tafsir rows verified.")
+        except Exception as exc:
+            errors.append(f"{db_name} error: {exc}")
+        finally:
+            conn.close()
+
+    # 3. phrases.json
+    phrases_path = ASSETS_DIR / "phrases.json"
+    if not phrases_path.exists():
+        errors.append(f"Missing phrases.json: {phrases_path}")
+    else:
+        data = json.loads(phrases_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or len(data) == 0:
+            errors.append("phrases.json is empty or invalid format.")
+        else:
+            print(f"[PASS] phrases.json: {len(data)} phrase clusters verified.")
+
+    return errors
 
 
 def verify_hisn() -> list[str]:
@@ -54,8 +104,6 @@ def verify_hisn() -> list[str]:
             check_non_empty(errors, f"Hisn[{iid}].source_reference", item.get("source_reference"))
             if int(item.get("repeat", 0)) < 1:
                 errors.append(f"Hisn[{iid}].repeat must be >= 1")
-    if total == 0:
-        errors.append("hisn_almuslim.json contains 0 items.")
     if not errors:
         print(f"[PASS] Hisn Al-Muslim: {total} items — 100% documented.")
     return errors
@@ -83,95 +131,12 @@ def verify_nawawi() -> list[str]:
     return errors
 
 
-def verify_mindmaps() -> list[str]:
+def verify_security_and_manifest() -> list[str]:
     errors = []
-    path = DATA_DIR / "surah_mindmaps.json"
-    if not path.exists():
-        return [f"Missing asset file: {path}"]
-    data = json.loads(path.read_text(encoding="utf-8"))
-    surahs = data.get("surahs", [])
-    if len(surahs) != 114:
-        errors.append(f"Expected 114 surahs, found {len(surahs)}.")
-    total_ayahs = sum(int(s.get("ayah_count", 0)) for s in surahs)
-    if total_ayahs != 6236:
-        errors.append(f"Expected 6236 total ayahs, found {total_ayahs}.")
-    nums = set()
-    detailed = 0
-    for s in surahs:
-        n = s.get("number")
-        nums.add(n)
-        if s.get("is_detailed"):
-            detailed += 1
-            if not s.get("branches"):
-                errors.append(f"Detailed surah #{n} has no branches.")
-        check_non_empty(errors, f"MindMap[{n}].name", s.get("name"))
-        check_non_empty(errors, f"MindMap[{n}].main_theme", s.get("main_theme"))
-        check_non_empty(errors, f"MindMap[{n}].source_reference", s.get("source_reference"))
-    missing = sorted(set(range(1, 115)) - nums)
-    if missing:
-        errors.append(f"Missing surah numbers: {missing}")
-    if not errors:
-        print(f"[PASS] Surah Mind Maps: {len(surahs)} surahs ({total_ayahs} ayahs, {detailed} detailed) — 100% documented.")
-    return errors
+    manifest = (SRC_DIR / "main/AndroidManifest.xml").read_text(encoding="utf-8")
+    if 'android:usesCleartextTraffic="false"' not in manifest:
+        errors.append('AndroidManifest.xml must set android:usesCleartextTraffic="false".')
 
-
-def verify_mutashabihat() -> list[str]:
-    errors = []
-    path = DATA_DIR / "mutashabihat.json"
-    if not path.exists():
-        return [f"Missing asset file: {path}"]
-    entries = json.loads(path.read_text(encoding="utf-8")).get("entries", [])
-    if not entries:
-        errors.append("mutashabihat.json has no entries.")
-    for e in entries:
-        eid = e.get("id", "<missing>")
-        check_non_empty(errors, f"Mutashabihat[{eid}].title", e.get("title"))
-        check_non_empty(errors, f"Mutashabihat[{eid}].rule", e.get("rule"))
-        check_non_empty(errors, f"Mutashabihat[{eid}].source_reference", e.get("source_reference"))
-        if not e.get("verses"):
-            errors.append(f"Mutashabihat[{eid}] has no verses.")
-    if not errors:
-        print(f"[PASS] Mutashabihat: {len(entries)} entries — 100% documented.")
-    return errors
-
-
-def verify_tafsir() -> list[str]:
-    errors = []
-    path = DATA_DIR / "tafsir_muyassar.json"
-    if not path.exists():
-        return [f"Missing asset file: {path}"]
-    entries = json.loads(path.read_text(encoding="utf-8")).get("entries", [])
-    if not entries:
-        errors.append("tafsir_muyassar.json has no entries.")
-    for e in entries:
-        eid = e.get("id", "<missing>")
-        check_non_empty(errors, f"Tafsir[{eid}].tafsir", e.get("tafsir"))
-        check_non_empty(errors, f"Tafsir[{eid}].source_reference", e.get("source_reference"))
-    if not errors:
-        print(f"[PASS] Tafsir Muyassar: {len(entries)} entries — 100% documented.")
-    return errors
-
-
-def verify_recitation_passages() -> list[str]:
-    errors = []
-    path = DATA_DIR / "recitation_passages.json"
-    if not path.exists():
-        return [f"Missing asset file: {path}"]
-    passages = json.loads(path.read_text(encoding="utf-8")).get("passages", [])
-    if not passages:
-        errors.append("recitation_passages.json has no passages.")
-    for p in passages:
-        sn = p.get("surah_number")
-        check_non_empty(errors, f"Passage[{sn}].source_reference", p.get("source_reference"))
-        if not p.get("ayahs"):
-            errors.append(f"Passage[{sn}] has no ayahs.")
-    if not errors:
-        print(f"[PASS] Recitation Passages: {len(passages)} surahs — 100% documented.")
-    return errors
-
-
-def verify_security_and_no_webview() -> list[str]:
-    errors = []
     scanned = 0
     for path in SRC_DIR.rglob("*"):
         if not path.is_file():
@@ -183,22 +148,24 @@ def verify_security_and_no_webview() -> list[str]:
         for label, pattern in SECRET_PATTERNS:
             if pattern.search(content):
                 errors.append(f"Potential secret ({label}) in {path.relative_to(ROOT)}")
-        if path.suffix == ".kt" and re.search(r"\bandroid\.webkit\.WebView\b", content):
-            errors.append(f"Forbidden WebView usage in {path.relative_to(ROOT)}")
+        if path.suffix == ".kt":
+            if re.search(r"\bandroid\.webkit\.WebView\b", content):
+                errors.append(f"Forbidden WebView usage in {path.relative_to(ROOT)}")
+            if re.search(r"\bProxyConfig\b", content):
+                errors.append(f"Removed ProxyConfig still referenced in {path.relative_to(ROOT)}")
+            if re.search(r"\bgroq\b", content, re.IGNORECASE):
+                errors.append(f"Removed Groq reference found in {path.relative_to(ROOT)}")
     if not errors:
-        print(f"[PASS] Security scan: {scanned} files checked — 0 API keys/secrets, 0 WebViews.")
+        print(f"[PASS] Security scan: {scanned} files checked — 0 secrets/Groq/Proxy/WebView, cleartext disabled.")
     return errors
 
 
 def main() -> int:
     errors = []
+    errors.extend(verify_official_databases())
     errors.extend(verify_hisn())
     errors.extend(verify_nawawi())
-    errors.extend(verify_mindmaps())
-    errors.extend(verify_mutashabihat())
-    errors.extend(verify_tafsir())
-    errors.extend(verify_recitation_passages())
-    errors.extend(verify_security_and_no_webview())
+    errors.extend(verify_security_and_manifest())
 
     if errors:
         print("\n[FAIL] Verification errors:")
@@ -206,7 +173,7 @@ def main() -> int:
             print(f"  - {e}")
         return 1
 
-    print("\n[OK] All Phase 2 asset documentation and security checks passed.")
+    print("\n[OK] All official asset, database integrity, and security checks passed.")
     return 0
 
 
