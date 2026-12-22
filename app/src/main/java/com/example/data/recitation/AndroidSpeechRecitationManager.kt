@@ -2,6 +2,8 @@ package com.example.data.recitation
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,9 +13,11 @@ import android.speech.SpeechRecognizer
 import com.example.domain.SpeechDeltaExtractor
 
 /**
- * Continuous Arabic (`ar-SA`) speech recognition controller wrapping Android's built-in
- * [SpeechRecognizer]. Streams raw partial transcripts for 2-consecutive-result stability
- * verification AND delta-extracted final tokens, restarting automatically on silence.
+ * Continuous Arabic speech recognition controller wrapping Android's built-in
+ * [SpeechRecognizer] (zero API keys, zero proxy servers). Automatically toggles
+ * [RecognizerIntent.EXTRA_PREFER_OFFLINE] based on validated network connectivity
+ * (`NET_CAPABILITY_VALIDATED`) so online recognition maximizes accuracy when available
+ * and falls back seamlessly to local on-device recognition when offline.
  */
 class AndroidSpeechRecitationManager(
     context: Context,
@@ -33,9 +37,20 @@ class AndroidSpeechRecitationManager(
     val isAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(appContext)
 
+    private fun hasValidatedInternet(): Boolean {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
     fun startListening() {
         if (!isAvailable) {
-            onStatusMessage("خدمة التعرف على الصوت غير متاحة على هذا الجهاز — يمكنك استخدام وضع المحاكاة أدناه.")
+            onStatusMessage("خدمة التعرف الصوتي غير متاحة على هذا الجهاز.")
             shouldKeepListening = false
             onListeningStateChanged(false)
             return
@@ -82,12 +97,14 @@ class AndroidSpeechRecitationManager(
     private fun beginCycle() {
         if (!shouldKeepListening) return
         deltaExtractor.resetUtterance()
+        val preferOffline = !hasValidatedInternet()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-SA")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
@@ -95,14 +112,14 @@ class AndroidSpeechRecitationManager(
         runCatching {
             speechRecognizer?.startListening(intent)
             onListeningStateChanged(true)
-            onStatusMessage("جاري الاستماع باللغة العربية (ar-SA)...")
+            onStatusMessage(if (preferOffline) "الاستماع المحلي فعّال" else "الاستماع المباشر فعّال")
         }.onFailure {
             onListeningStateChanged(false)
-            onStatusMessage("تعذر تشغيل الميكروفون. تأكد من تفعيل خدمة Google الصوتية أو استخدم المحاكاة.")
+            onStatusMessage("تعذر تشغيل الميكروفون.")
         }
     }
 
-    private fun scheduleRestart(delayMs: Long = 220L) {
+    private fun scheduleRestart(delayMs: Long = 200L) {
         cancelPendingRestart()
         if (!shouldKeepListening) return
         val task = Runnable {
@@ -120,47 +137,39 @@ class AndroidSpeechRecitationManager(
     private fun createListener() = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             onListeningStateChanged(true)
-            onStatusMessage("تفضل بالتلاوة... جاري الاستماع بالنتائج الجزئية")
         }
 
-        override fun onBeginningOfSpeech() {
-            onStatusMessage("جاري التقاط التلاوة...")
-        }
-
+        override fun onBeginningOfSpeech() = Unit
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() {
-            onStatusMessage("جاري تثبيت الكلمات...")
-        }
+        override fun onEndOfSpeech() = Unit
 
         override fun onError(error: Int) {
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     if (shouldKeepListening) {
-                        onStatusMessage("صمت مؤقت — إعادة تشغيل الاستماع تلقائياً...")
-                        scheduleRestart(200L)
+                        scheduleRestart(180L)
                     } else {
                         onListeningStateChanged(false)
                     }
                 }
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                    if (shouldKeepListening) scheduleRestart(450L)
+                    if (shouldKeepListening) scheduleRestart(420L)
                 }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     shouldKeepListening = false
                     onListeningStateChanged(false)
-                    onStatusMessage("يرجى منح إذن الميكروفون لتفعيل التسميع المباشر.")
+                    onStatusMessage("يرجى منح إذن الميكروفون لتفعيل التسميع.")
                 }
                 SpeechRecognizer.ERROR_AUDIO -> {
                     shouldKeepListening = false
                     onListeningStateChanged(false)
-                    onStatusMessage("خطأ في التقاط الصوت من الميكروفون.")
+                    onStatusMessage("تعذر التقاط الصوت من الميكروفون.")
                 }
                 else -> {
                     if (shouldKeepListening) {
-                        onStatusMessage("انقطاع مؤقت — إعادة المحاولة تلقائياً...")
-                        scheduleRestart(400L)
+                        scheduleRestart(350L)
                     } else {
                         onListeningStateChanged(false)
                     }
@@ -188,7 +197,7 @@ class AndroidSpeechRecitationManager(
                 onFinalTokens(transcript, delta)
             }
             if (shouldKeepListening) {
-                scheduleRestart(200L)
+                scheduleRestart(180L)
             } else {
                 onListeningStateChanged(false)
             }

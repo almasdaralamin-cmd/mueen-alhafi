@@ -147,7 +147,7 @@ private fun OfficialSurahObjectivesTab(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
         ) {
             Text(
-                text = "المصدر الوحيد المعتمد هنا: قاعدة البيانات المرفوعة ar-tafsir-muyassar.db (قسم تسمية السورة ومقاصدها في الآية الأولى من كل سورة — 114 سورة).",
+                text = "المصدر المعتمد: تسمية السورة ومقاصدها المستخرجة من المرجع المحلي الموثّق (الآية الأولى من كل سورة — 114 سورة).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(10.dp)
@@ -260,7 +260,7 @@ private fun OfficialSurahObjectivesTab(
                                             strokeWidth = 2.dp
                                         )
                                         Text(
-                                            "جاري القراءة من ar-tafsir-muyassar.db...",
+                                            "جاري تحميل مقاصد السورة...",
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     }
@@ -348,7 +348,7 @@ private fun OfficialPhrasesMutashabihatTab(
             ) {
                 CircularProgressIndicator()
                 Text(
-                    "جاري فهرسة المتشابهات من phrases.json و digital-khatt-v2.db...",
+                    "جاري تحميل فهرس المتشابهات اللفظية...",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -378,7 +378,7 @@ private fun OfficialPhrasesMutashabihatTab(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
         ) {
             Text(
-                text = "فهرس آلي موثّق (${entries.size} مجموعة تكرار لفظي) مستخرج مباشرة من phrases.json و digital-khatt-v2.db دون أي تعليق أو نسبة خارجية.",
+                text = "فهرس آلي موثّق (${entries.size} مجموعة تكرار لفظي) مرتبط مباشرة بالنص القرآني العثماني دون أي تعليق أو نسبة خارجية.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(10.dp)

@@ -309,5 +309,108 @@ class FuzzyMatcherTest {
         val decomposedAhad = "\u0627\u0654\u064E\u062D\u064E\u062F\u064C"
         assertEquals("احد", ArabicFuzzyMatcher.normalizeArabic(decomposedAhad))
     }
+
+    @Test
+    fun `all 14 spoken Muqattaat normalize accurately without altering regular words`() {
+        assertEquals("ق", ArabicFuzzyMatcher.normalizeArabic("قاف"))
+        assertEquals("ص", ArabicFuzzyMatcher.normalizeArabic("صاد"))
+        assertEquals("ن", ArabicFuzzyMatcher.normalizeArabic("نون"))
+        assertEquals("طه", ArabicFuzzyMatcher.normalizeArabic("طا ها"))
+        assertEquals("طه", ArabicFuzzyMatcher.normalizeArabic("طه"))
+        assertEquals("طس", ArabicFuzzyMatcher.normalizeArabic("طا سين"))
+        assertEquals("طس", ArabicFuzzyMatcher.normalizeArabic("طاسين"))
+        assertEquals("يس", ArabicFuzzyMatcher.normalizeArabic("يا سين"))
+        assertEquals("يس", ArabicFuzzyMatcher.normalizeArabic("ياسين"))
+        assertEquals("حم", ArabicFuzzyMatcher.normalizeArabic("حا ميم"))
+        assertEquals("حم", ArabicFuzzyMatcher.normalizeArabic("حاميم"))
+        assertEquals("الم", ArabicFuzzyMatcher.normalizeArabic("الف لام ميم"))
+        assertEquals("المص", ArabicFuzzyMatcher.normalizeArabic("الف لام ميم صاد"))
+        assertEquals("الر", ArabicFuzzyMatcher.normalizeArabic("الف لام را"))
+        assertEquals("المر", ArabicFuzzyMatcher.normalizeArabic("الف لام ميم را"))
+        assertEquals("كهيعص", ArabicFuzzyMatcher.normalizeArabic("كاف ها يا عين صاد"))
+        assertEquals("طسم", ArabicFuzzyMatcher.normalizeArabic("طا سين ميم"))
+        assertEquals("عسق", ArabicFuzzyMatcher.normalizeArabic("عين سين قاف"))
+
+        // Regular words containing similar substrings must NOT be corrupted
+        assertEquals("قافله", ArabicFuzzyMatcher.normalizeArabic("قافلة"))
+        assertEquals("صادقين", ArabicFuzzyMatcher.normalizeArabic("صادقين"))
+        assertEquals("مومنون", ArabicFuzzyMatcher.normalizeArabic("مؤمنون"))
+    }
+
+    @Test
+    fun `phonetic Levenshtein accepts commonly confused arabic consonant pairs at 75 percent`() {
+        assertTrue(ArabicFuzzyMatcher.similarity("السمد", "الصمد") >= 0.75)   // س/ص
+        assertTrue(ArabicFuzzyMatcher.similarity("تسم", "طسم") >= 0.75)      // ت/ط
+        assertTrue(ArabicFuzzyMatcher.similarity("زال", "ذال") >= 0.75)      // ذ/ز
+        assertTrue(ArabicFuzzyMatcher.similarity("الظالين", "الضالين") >= 0.75) // ض/ظ
+        assertTrue(ArabicFuzzyMatcher.similarity("كل", "قل") >= 0.75)        // ك/ق
+    }
+
+    @Test
+    fun `two consecutive words reveal immediately and backfill preceding short word without mistake`() {
+        val fullIkhlas = listOf(
+            RecitationAyah(1, "قُلْ هُوَ اللَّهُ أَحَدٌ")
+        )
+        val session = ArabicFuzzyMatcher.createSession("الإخلاص", fullIkhlas, 1, 1)
+
+        // Recognizer missed initial short word "قل" and streamed "هو الله" in a single partial
+        val after = ArabicFuzzyMatcher.processPartialResult(session, "هو الله")
+        assertEquals(3, after.cursorIndex)
+        assertTrue(after.revealedIndices.containsAll(setOf(0, 1, 2)))
+        assertTrue(after.mistakes.isEmpty())
+    }
+
+    @Test
+    fun `smart backtrack ignores repeated words from current ayah without logging errors`() {
+        val ayahs = listOf(
+            RecitationAyah(1, "بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ")
+        )
+        var session = ArabicFuzzyMatcher.createSession("الفاتحة", ayahs, 1, 1)
+        // Reveal first 2 words ("بسم", "الله")
+        session = ArabicFuzzyMatcher.processSpokenInput(session, "بسم الله")
+        assertEquals(2, session.cursorIndex)
+        assertTrue(session.mistakes.isEmpty())
+
+        // Reader restarts from beginning of current ayah to steady recitation
+        val afterBacktrack = ArabicFuzzyMatcher.processPartialResult(session, "بسم الله")
+        assertEquals(2, afterBacktrack.cursorIndex)
+        assertTrue(afterBacktrack.mistakes.isEmpty())
+
+        val afterFinalBacktrack = ArabicFuzzyMatcher.processSpokenInput(afterBacktrack, "بسم")
+        assertEquals(2, afterFinalBacktrack.cursorIndex)
+        assertTrue(afterFinalBacktrack.mistakes.isEmpty())
+    }
+
+    @Test
+    fun `surah Qaf real DB text with Muqattaat and Extended-A tanween reveals smoothly`() {
+        val qafAyahs = listOf(
+            RecitationAyah(1, "قٓۚ وَٱلْقُرْءَانِ ٱلْمَجِيدِ"),
+            RecitationAyah(2, "بَلْ عَجِبُوٓا۟ أَن جَآءَهُم مُّنذِرࣱ مِّنْهُمْ فَقَالَ ٱلْكَٰفِرُونَ هَٰذَا شَيْءٌ عَجِيبٌ")
+        )
+        var session = ArabicFuzzyMatcher.createSession("ق", qafAyahs, 1, 2)
+        assertEquals(14, session.words.size)
+        // Extended-A tanween ࣱ on منذرࣱ must normalize cleanly to "منذر"
+        assertEquals("منذر", ArabicFuzzyMatcher.normalizeArabic("مُّنذِرࣱ"))
+        // Spoken "قاف" matches DB "قٓۚ"
+        val spokenQaf = "قاف والقران المجيد"
+        session = ArabicFuzzyMatcher.processPartialResult(session, spokenQaf)
+        // Consecutive pair match reveals ayah 1 immediately!
+        assertTrue(session.cursorIndex >= 2)
+        assertTrue(session.mistakes.isEmpty())
+
+        // Complete ayah 1 & 2 cleanly via spoken words
+        val ayah2Spoken = "بل عجبوا ان جاءهم منذر منهم فقال الكافرون هذا شيء عجيب"
+        val remainingTokens = listOf("المجيد") + ayah2Spoken.split(" ")
+        for (word in remainingTokens) {
+            if (session.isComplete) break
+            session = ArabicFuzzyMatcher.processPartialResult(session, word)
+            session = ArabicFuzzyMatcher.processPartialResult(session, word)
+        }
+        assertTrue(session.isComplete)
+        assertTrue(session.mistakes.isEmpty())
+        assertEquals(100, session.accuracyPercent)
+        assertEquals(100, session.onTimeRevealPercent)
+    }
 }
+
 

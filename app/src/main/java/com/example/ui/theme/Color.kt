@@ -2,28 +2,28 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light Sanctuary Palette
-val EmeraldPrimary = Color(0xFF0F5132)
-val EmeraldPrimaryVariant = Color(0xFF146C43)
-val EmeraldContainer = Color(0xFFD8EFE3)
-val OnEmeraldContainer = Color(0xFF062E1B)
+// Light Sanctuary Palette (#14452F emerald, #D4AF37 gold, #FAF6EE cream)
+val EmeraldPrimary = Color(0xFF14452F)
+val EmeraldPrimaryVariant = Color(0xFF1B5A3E)
+val EmeraldContainer = Color(0xFFD7EAE0)
+val OnEmeraldContainer = Color(0xFF0A291B)
 
-val GoldSecondary = Color(0xFFB0892A)
-val GoldContainer = Color(0xFFF6EBD0)
-val OnGoldContainer = Color(0xFF3E2D05)
+val GoldSecondary = Color(0xFFD4AF37)
+val GoldContainer = Color(0xFFF6EED0)
+val OnGoldContainer = Color(0xFF3E3004)
 
 val TerracottaTertiary = Color(0xFFA65D3B)
 val TerracottaContainer = Color(0xFFF9E2D7)
 val OnTerracottaContainer = Color(0xFF471C0B)
 
-val ParchmentBackground = Color(0xFFF9F7F2)
+val ParchmentBackground = Color(0xFFFAF6EE)
 val SurfaceAlabaster = Color(0xFFFFFFFF)
-val SurfaceSand = Color(0xFFF2EFE7)
-val SurfaceSandHigh = Color(0xFFEAE5D8)
+val SurfaceSand = Color(0xFFF3EEE3)
+val SurfaceSandHigh = Color(0xFFEBE4D6)
 val InkDark = Color(0xFF1A211D)
 val InkMuted = Color(0xFF4E5D55)
-val OutlineStone = Color(0xFFD3CEC1)
-val OutlineSubtle = Color(0xFFE3DED2)
+val OutlineStone = Color(0xFFD5CEBF)
+val OutlineSubtle = Color(0xFFE4DDD0)
 
 // Dark Night Emerald Palette
 val EmeraldDarkPrimary = Color(0xFF6AD09D)

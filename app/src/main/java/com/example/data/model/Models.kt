@@ -225,12 +225,12 @@ data class TafsirBook(
 enum class TafsirSource(val code: String, val labelAr: String, val fileName: String) {
     FILE_AR_TAFSIR_MUYASSAR(
         code = "ar_muyassar_file",
-        labelAr = "ar-tafsir-muyassar.db (مع مقاصد السور)",
+        labelAr = "تفسير السور مع التسمية والمقاصد",
         fileName = "ar-tafsir-muyassar.db"
     ),
     FILE_ARABIC_AL_MUKHTASAR(
         code = "arabic_mukhtasar_file",
-        labelAr = "arabic-al-mukhtasar.db (نص مباشر)",
+        labelAr = "التفسير الميسّر للآيات",
         fileName = "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db"
     )
 }

@@ -214,7 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     surahName = meta.name
                 )
             }.onFailure {
-                _messages.tryEmit("تعذر قراءة سورة ${meta.name} من ملف digital-khatt-v2.db.")
+                _messages.tryEmit("تعذر قراءة سورة ${meta.name} من المرجع المحلي.")
             }
             _isLoadingRecitationPassage.value = false
         }
@@ -278,7 +278,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 _officialPhrases.value = repository.loadOfficialPhrasesMutashabihat(nameMap)
             }.onFailure {
-                _messages.tryEmit("تعذر قراءة فهرس المتشابهات phrases.json.")
+                _messages.tryEmit("تعذر قراءة فهرس المتشابهات اللفظية.")
             }
             _isLoadingPhrases.value = false
         }

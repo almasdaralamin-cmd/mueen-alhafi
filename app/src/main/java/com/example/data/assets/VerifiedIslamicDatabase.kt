@@ -113,10 +113,10 @@ class VerifiedIslamicDatabase(private val context: Context) {
         const val TAFSIR_FILE_B = "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db"
         const val PHRASES_ASSET = "phrases.json"
 
-        // Honest file-level references matching the exact filenames in app/src/main/assets/
-        const val QURAN_REF_LABEL = "digital-khatt-v2.db (مصحف — جدول words)"
-        const val TAFSIR_A_REF_LABEL = "ar-tafsir-muyassar.db (جدول tafsir — يتضمن تسمية السورة ومقاصدها)"
-        const val TAFSIR_B_REF_LABEL = "arabic-al-mukhtasar-in-interpreting-the-noble-quran.db (جدول tafsir)"
+        // Clean Arabic references shown in UI (no technical filenames exposed)
+        const val QURAN_REF_LABEL = "المصحف الرقمي الموثّق (النص العثماني الكامل)"
+        const val TAFSIR_A_REF_LABEL = "تفسير السور مع التسمية والمقاصد (مرجع محلي موثّق)"
+        const val TAFSIR_B_REF_LABEL = "التفسير الميسّر للآيات (مرجع محلي موثّق)"
     }
 
     private val copyLock = Any()
@@ -401,8 +401,8 @@ class VerifiedIslamicDatabase(private val context: Context) {
                     title = phraseText,
                     surahRefs = "$surahCount سورة • $ayahCount آية • $occurrenceCount موضع | المرجع الأساسي: $srcSurahName ($srcKey)",
                     verses = verses,
-                    rule = "فهرس تكرار لفظي آلي مستخرج مباشرة من phrases.json و digital-khatt-v2.db دون تعليق أو شرح مضاف.",
-                    sourceReference = "phrases.json (المعرف: $phraseId) + digital-khatt-v2.db | الآية المرجعية: $srcSurahName ($srcKey)",
+                    rule = "فهرس تكرار لفظي آلي موثّق ومرتبط مباشرة بالنص القرآني العثماني دون تعليق أو شرح مضاف.",
+                    sourceReference = "فهرس المتشابهات اللفظية الموثّق | الآية المرجعية: سورة $srcSurahName ($srcKey)",
                     pageReference = srcKey,
                     isVerified = true,
                     isHidden = false
