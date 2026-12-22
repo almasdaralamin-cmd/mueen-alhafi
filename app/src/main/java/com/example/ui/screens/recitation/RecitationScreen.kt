@@ -13,6 +13,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -74,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -91,11 +97,13 @@ import com.example.data.model.RecitationPassage
 import com.example.data.model.SurahMeta
 import com.example.data.recitation.AndroidSpeechRecitationManager
 import com.example.data.recitation.MockRecognizer
+import com.example.domain.AutoJumpMatch
 import com.example.domain.RecitationSessionState
 import com.example.domain.RecitationWord
 import com.example.ui.theme.AmiriFontFamily
 
 private data class AyahGroup(
+    val key: String,
     val ayahNumber: Int,
     val words: List<RecitationWord>
 )
@@ -108,7 +116,11 @@ fun RecitationScreen(
     surahList: List<SurahMeta>,
     activePassage: RecitationPassage?,
     isLoadingPassage: Boolean,
+    pendingAutoJumpAyah: Int?,
+    onConsumeAutoJumpAyah: () -> Unit,
     onSelectSurah: (Int) -> Unit,
+    onAutoJumpVoice: suspend (String) -> AutoJumpMatch?,
+    onReviewMistakes: (PersonWithStats) -> Unit,
     onSaveSessionToPerson: (PersonWithStats, RecitationSessionState) -> Unit,
     modifier: Modifier = Modifier,
     recitationViewModel: RecitationViewModel = viewModel()
@@ -123,6 +135,7 @@ fun RecitationScreen(
     val isListening by recitationViewModel.isListening.collectAsStateWithLifecycle()
     val showFirstLetterHint by recitationViewModel.showFirstLetterHint.collectAsStateWithLifecycle()
     val showSimulatorControls by recitationViewModel.showSimulatorControls.collectAsStateWithLifecycle()
+    val autoJumpMode by recitationViewModel.autoJumpMode.collectAsStateWithLifecycle()
     val sessionSaved by recitationViewModel.sessionSaved.collectAsStateWithLifecycle()
 
     var selectedPersonId by remember(persons, settings.activePersonId) {
@@ -137,6 +150,7 @@ fun RecitationScreen(
     val selectedPerson = persons.firstOrNull { it.id == selectedPersonId }
     val latestSelectedPerson by rememberUpdatedState(selectedPerson)
     val latestSessionSaved by rememberUpdatedState(sessionSaved)
+    val latestAutoJumpCallback by rememberUpdatedState(onAutoJumpVoice)
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSurahPicker by remember { mutableStateOf(false) }
@@ -144,11 +158,17 @@ fun RecitationScreen(
     var showRangeDialog by remember { mutableStateOf(false) }
     var showTajweedDialog by remember { mutableStateOf(false) }
     var showSummaryDialog by remember { mutableStateOf(false) }
+    var peekingAyahKey by remember { mutableStateOf<String?>(null) }
     var micNotice by remember { mutableStateOf<String?>(null) }
 
-    // Bind passage into RecitationViewModel (defaults long surahs > 25 ayahs to 1..20)
-    LaunchedEffect(activePassage) {
-        recitationViewModel.bindPassage(activePassage)
+    // Bind passage (handles long surahs 1..20, Auto-Jump start ayah, and Review Mistakes mode)
+    LaunchedEffect(activePassage, pendingAutoJumpAyah) {
+        if (activePassage != null) {
+            recitationViewModel.bindPassage(activePassage, pendingAutoJumpAyah)
+            if (pendingAutoJumpAyah != null) {
+                onConsumeAutoJumpAyah()
+            }
+        }
     }
 
     // Crisp haptic pulses on reveal, mistake, or completion
@@ -165,15 +185,14 @@ fun RecitationScreen(
         }
     }
 
-    // Built-in SpeechRecognizer only (no keys, no servers; auto online/offline via NET_CAPABILITY_VALIDATED)
     val speechManager = remember(context) {
         AndroidSpeechRecitationManager(
             context = context,
             onPartialTranscript = { rawPartial ->
-                recitationViewModel.onPartialTranscript(rawPartial)
+                recitationViewModel.onPartialTranscript(rawPartial, latestAutoJumpCallback)
             },
             onFinalTokens = { rawFinal, _ ->
-                recitationViewModel.onFinalTranscript(rawFinal)
+                recitationViewModel.onFinalTranscript(rawFinal, latestAutoJumpCallback)
             },
             onListeningStateChanged = { listening ->
                 recitationViewModel.setListening(listening)
@@ -188,9 +207,8 @@ fun RecitationScreen(
         onDispose { speechManager.destroy() }
     }
 
-    // Auto-stop mic & auto-save + open summary when the range completes
     LaunchedEffect(session.isComplete) {
-        if (session.isComplete && session.words.isNotEmpty()) {
+        if (session.isComplete && session.words.isNotEmpty() && !autoJumpMode) {
             if (isListening) speechManager.stopListening()
             val person = latestSelectedPerson
             if (person != null && !latestSessionSaved) {
@@ -201,9 +219,8 @@ fun RecitationScreen(
         }
     }
 
-    // Stop listening when switching surah or ayah range
     LaunchedEffect(activePassage?.surahNumber, fromAyah, toAyah) {
-        if (isListening) speechManager.stopListening()
+        if (isListening && !autoJumpMode) speechManager.stopListening()
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -222,6 +239,9 @@ fun RecitationScreen(
         if (isListening) {
             speechManager.stopListening()
             return
+        }
+        if (activePassage == null) {
+            recitationViewModel.enableAutoJumpMode()
         }
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
@@ -246,17 +266,25 @@ fun RecitationScreen(
     }
 
     val ayahGroups = remember(session.words) {
-        session.words
-            .groupBy { it.ayahNumber }
-            .map { (num, list) -> AyahGroup(num, list) }
+        if (session.isReviewMistakesMode) {
+            session.words
+                .groupBy { it.labelPrefix + it.ayahNumber }
+                .map { (k, list) -> AyahGroup(key = k, ayahNumber = list.first().ayahNumber, words = list) }
+        } else {
+            session.words
+                .groupBy { it.ayahNumber }
+                .map { (num, list) -> AyahGroup(key = "$num", ayahNumber = num, words = list) }
+        }
     }
 
     val listState = rememberLazyListState()
-    val currentAyahListIndex = remember(ayahGroups, session.currentAyahNumber) {
-        ayahGroups.indexOfFirst { it.ayahNumber == session.currentAyahNumber }.coerceAtLeast(0)
+    val currentAyahListIndex = remember(ayahGroups, session.currentAyahKey) {
+        ayahGroups.indexOfFirst {
+            if (session.isReviewMistakesMode) it.key == session.currentAyahKey
+            else it.ayahNumber == session.currentAyahNumber
+        }.coerceAtLeast(0)
     }
 
-    // Smoothly auto-scroll to active ayah inside LazyColumn
     LaunchedEffect(currentAyahListIndex, ayahGroups.size) {
         if (ayahGroups.isNotEmpty()) {
             listState.animateScrollToItem(currentAyahListIndex)
@@ -274,7 +302,7 @@ fun RecitationScreen(
         label = "mic_pulse_scale"
     )
 
-    // Strictly 3 clean elements: (1) compact 1-line top bar, (2) wide LazyColumn (~80%), (3) simple bottom bar
+    // Strictly 3 clean elements: (1) compact 1-line top bar, (2) wide LazyColumn, (3) simple bottom bar
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -295,7 +323,6 @@ fun RecitationScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Current student chip
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -325,12 +352,17 @@ fun RecitationScreen(
                     }
                 }
 
-                // Surah name (tap to pick any of 114 surahs)
                 Text(
-                    text = activePassage?.let { "سورة ${it.surahName}" } ?: "اختر سورة",
+                    text = when {
+                        autoJumpMode -> "استمع لاكتشاف السورة..."
+                        activePassage?.surahNumber == -1 -> activePassage.surahName
+                        activePassage != null -> "سورة ${activePassage.surahName}"
+                        else -> "اختر سورة"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (autoJumpMode) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -340,13 +372,14 @@ fun RecitationScreen(
                         .testTag("open_surah_picker_button")
                 )
 
-                // Ayah range pill (tap to adjust range)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
                     modifier = Modifier
                         .height(34.dp)
-                        .clickable(enabled = activePassage != null) { showRangeDialog = true }
+                        .clickable(enabled = activePassage != null && activePassage.surahNumber != -1) {
+                            showRangeDialog = true
+                        }
                         .testTag("edit_ayah_range_chip")
                 ) {
                     Box(
@@ -354,7 +387,11 @@ fun RecitationScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "$fromAyah - $toAyah",
+                            text = if (activePassage?.surahNumber == -1) {
+                                "${ayahGroups.size} آيات"
+                            } else {
+                                "$fromAyah - $toAyah"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -363,7 +400,6 @@ fun RecitationScreen(
                     }
                 }
 
-                // Overflow menu (⋮)
                 Box {
                     IconButton(
                         onClick = { showOverflowMenu = true },
@@ -381,16 +417,34 @@ fun RecitationScreen(
                     ) {
                         DropdownMenuItem(
                             text = {
-                                Text(if (showSimulatorControls) "إخفاء وضع المحاكاة" else "وضع المحاكاة")
+                                Text(if (autoJumpMode) "إلغاء الاكتشاف التلقائي" else "اكتشاف السورة بالصوت")
                             },
                             leadingIcon = {
-                                Icon(Icons.Outlined.SkipNext, contentDescription = null)
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null)
                             },
                             onClick = {
-                                recitationViewModel.toggleSimulatorControls()
                                 showOverflowMenu = false
+                                if (autoJumpMode) {
+                                    recitationViewModel.disableAutoJumpMode()
+                                } else {
+                                    recitationViewModel.enableAutoJumpMode()
+                                    if (!isListening) toggleMicrophone()
+                                }
                             }
                         )
+                        if (selectedPerson != null && selectedPerson.unresolvedForgettingCount > 0) {
+                            DropdownMenuItem(
+                                text = { Text("مراجعة أخطائي (${selectedPerson.unresolvedForgettingCount})") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.History, contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    if (isListening) speechManager.stopListening()
+                                    onReviewMistakes(selectedPerson)
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(if (showFirstLetterHint) "إخفاء الحرف الأول" else "تلميح الحرف الأول")
@@ -400,6 +454,18 @@ fun RecitationScreen(
                             },
                             onClick = {
                                 recitationViewModel.toggleFirstLetterHint()
+                                showOverflowMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (showSimulatorControls) "إخفاء وضع المحاكاة" else "وضع المحاكاة")
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.SkipNext, contentDescription = null)
+                            },
+                            onClick = {
+                                recitationViewModel.toggleSimulatorControls()
                                 showOverflowMenu = false
                             }
                         )
@@ -421,6 +487,7 @@ fun RecitationScreen(
                             },
                             onClick = {
                                 if (isListening) speechManager.stopListening()
+                                recitationViewModel.disableAutoJumpMode()
                                 recitationViewModel.resetSession()
                                 micNotice = null
                                 showOverflowMenu = false
@@ -432,7 +499,7 @@ fun RecitationScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        // 2. Spacious Recitation Canvas (~80% of screen) using LazyColumn keyed by ayahNumber
+        // 2. Spacious hidden-words LazyColumn (~80% of screen) with press-and-hold temporary ayah peek
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -442,6 +509,20 @@ fun RecitationScreen(
                 isLoadingPassage -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                autoJumpMode -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "ابدأ التلاوة من أي آية للانتقال إليها تلقائياً",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
                 ayahGroups.isEmpty() -> {
@@ -462,22 +543,32 @@ fun RecitationScreen(
                     ) {
                         items(
                             items = ayahGroups,
-                            key = { it.ayahNumber }
+                            key = { it.key }
                         ) { group ->
                             AyahWordsRow(
                                 group = group,
                                 session = session,
-                                showFirstLetterHint = showFirstLetterHint
+                                showFirstLetterHint = showFirstLetterHint,
+                                isPeeking = peekingAyahKey == group.key,
+                                onPeekChanged = { peeking ->
+                                    if (peeking) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        peekingAyahKey = group.key
+                                    } else if (peekingAyahKey == group.key) {
+                                        peekingAyahKey = null
+                                    }
+                                }
                             )
                         }
                     }
                 }
             }
 
-            // Minimal non-intrusive error snack only when microphone permission/hardware fails
-            if (!micNotice.isNullOrBlank() && micNotice!!.contains("رفض") ||
-                (!micNotice.isNullOrBlank() && micNotice!!.contains("غير متاحة")) ||
-                (!micNotice.isNullOrBlank() && micNotice!!.contains("إذن"))
+            if (!micNotice.isNullOrBlank() && (
+                    micNotice!!.contains("رفض") ||
+                        micNotice!!.contains("غير متاحة") ||
+                        micNotice!!.contains("إذن")
+                    )
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -496,7 +587,7 @@ fun RecitationScreen(
             }
         }
 
-        // Optional compact simulator strip (hidden by default; toggled ONLY via overflow menu)
+        // Optional compact simulator strip (hidden unless toggled via overflow menu)
         AnimatedVisibility(visible = showSimulatorControls) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -557,10 +648,9 @@ fun RecitationScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Small Hint button (reveals ONLY the current word)
                 FilledTonalButton(
                     onClick = { recitationViewModel.onHintClicked() },
-                    enabled = !session.isComplete,
+                    enabled = !session.isComplete && !autoJumpMode,
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -580,7 +670,6 @@ fun RecitationScreen(
                     Text("تلميح", style = MaterialTheme.typography.labelLarge)
                 }
 
-                // Prominent circular Microphone button centered
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(74.dp)
@@ -596,7 +685,7 @@ fun RecitationScreen(
                     }
                     Button(
                         onClick = { toggleMicrophone() },
-                        enabled = !session.isComplete || isListening,
+                        enabled = !session.isComplete || isListening || autoJumpMode,
                         shape = CircleShape,
                         contentPadding = PaddingValues(0.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -620,10 +709,9 @@ fun RecitationScreen(
                     }
                 }
 
-                // Finish button (shows summary dialog & saves to student profile)
                 OutlinedButton(
                     onClick = { finishAndSummarize() },
-                    enabled = session.words.isNotEmpty(),
+                    enabled = session.words.isNotEmpty() && !autoJumpMode,
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
@@ -648,8 +736,6 @@ fun RecitationScreen(
         }
     }
 
-    // ---- Supporting Dialogs (cleanly kept off the main recitation canvas) ----
-
     if (showTajweedDialog) {
         AlertDialog(
             onDismissRequest = { showTajweedDialog = false },
@@ -668,9 +754,7 @@ fun RecitationScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = { showTajweedDialog = false }) {
-                    Text("حسناً")
-                }
+                Button(onClick = { showTajweedDialog = false }) { Text("حسناً") }
             }
         )
     }
@@ -734,7 +818,7 @@ fun RecitationScreen(
         )
     }
 
-    if (showRangeDialog && activePassage != null) {
+    if (showRangeDialog && activePassage != null && activePassage.surahNumber != -1) {
         val minNum = activePassage.ayahs.first().number
         val maxNum = activePassage.ayahs.last().number
         var fromInput by remember(fromAyah) { mutableStateOf(fromAyah.toString()) }
@@ -776,9 +860,7 @@ fun RecitationScreen(
                     val t = toInput.toIntOrNull() ?: maxNum
                     recitationViewModel.updateRange(f, t)
                     showRangeDialog = false
-                }) {
-                    Text("تطبيق")
-                }
+                }) { Text("تطبيق") }
             },
             dismissButton = {
                 TextButton(onClick = { showRangeDialog = false }) { Text("إلغاء") }
@@ -793,6 +875,7 @@ fun RecitationScreen(
             onDismiss = { showSurahPicker = false },
             onSelectSurah = { num ->
                 showSurahPicker = false
+                recitationViewModel.disableAutoJumpMode()
                 onSelectSurah(num)
             }
         )
@@ -804,16 +887,43 @@ fun RecitationScreen(
 private fun AyahWordsRow(
     group: AyahGroup,
     session: RecitationSessionState,
-    showFirstLetterHint: Boolean
+    showFirstLetterHint: Boolean,
+    isPeeking: Boolean,
+    onPeekChanged: (Boolean) -> Unit
 ) {
+    // Press-and-hold gesture reveals the ayah temporarily after 250ms and hides it immediately on release/cancel
+    val peekModifier = Modifier.pointerInput(group.key) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            val releasedEarly = withTimeoutOrNull(250L) {
+                waitForUpOrCancellation()
+                true
+            } ?: false
+            if (!releasedEarly) {
+                onPeekChanged(true)
+                try {
+                    waitForUpOrCancellation()
+                } finally {
+                    onPeekChanged(false)
+                }
+            }
+        }
+    }
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(peekModifier),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+            color = if (isPeeking) MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
+            else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+            border = BorderStroke(
+                width = if (isPeeking) 1.2.dp else 0.75.dp,
+                color = MaterialTheme.colorScheme.secondary.copy(alpha = if (isPeeking) 0.9f else 0.5f)
+            )
         ) {
             Text(
                 text = "﴿${group.ayahNumber}﴾",
@@ -832,6 +942,7 @@ private fun AyahWordsRow(
         ) {
             group.words.forEach { w ->
                 val isRevealed = session.revealedIndices.contains(w.index)
+                val showWord = isRevealed || isPeeking
                 val isMissed = session.hintedIndices.contains(w.index) ||
                     session.skippedIndices.contains(w.index)
                 val isCursor = !session.isComplete && session.cursorIndex == w.index
@@ -845,6 +956,7 @@ private fun AyahWordsRow(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = when {
+                        isPeeking && !isRevealed -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                         isMissed -> MaterialTheme.colorScheme.tertiaryContainer
                         isRevealed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
                         isCursor -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
@@ -852,16 +964,18 @@ private fun AyahWordsRow(
                     },
                     border = when {
                         isCursor -> BorderStroke(1.8.dp, MaterialTheme.colorScheme.secondary)
+                        isPeeking && !isRevealed -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
                         isRevealed -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
                         else -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
                     }
                 ) {
                     Text(
-                        text = if (isRevealed) w.displayText else hiddenPlaceholder,
-                        fontFamily = if (isRevealed || (isCursor && showFirstLetterHint)) AmiriFontFamily
+                        text = if (showWord) w.displayText else hiddenPlaceholder,
+                        fontFamily = if (showWord || (isCursor && showFirstLetterHint)) AmiriFontFamily
                         else MaterialTheme.typography.bodyMedium.fontFamily,
-                        fontSize = if (isRevealed) 21.sp else 16.sp,
+                        fontSize = if (showWord) 21.sp else 16.sp,
                         color = when {
+                            isPeeking && !isRevealed -> MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                             isMissed -> MaterialTheme.colorScheme.onTertiaryContainer
                             isRevealed -> MaterialTheme.colorScheme.primary
                             isCursor -> MaterialTheme.colorScheme.onSecondaryContainer
@@ -892,7 +1006,12 @@ private fun RecitationSummaryDialog(
                 tint = MaterialTheme.colorScheme.primary
             )
         },
-        title = { Text("ملخص التسميع — سورة ${session.surahName}") },
+        title = {
+            Text(
+                if (session.isReviewMistakesMode) "ملخص ${session.surahName}"
+                else "ملخص التسميع — سورة ${session.surahName}"
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -914,17 +1033,6 @@ private fun RecitationSummaryDialog(
                     Text("الكلمات المكشوفة:", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         "${session.revealedIndices.size} / ${session.words.size}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("الكشف في وقته:", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "${session.onTimeRevealPercent}%",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold
                     )

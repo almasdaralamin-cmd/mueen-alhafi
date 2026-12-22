@@ -138,13 +138,13 @@ class FuzzyMatcherTest {
             spokenBuffer.add(plainWord)
             val partialText = spokenBuffer.takeLast(3).joinToString(" ")
 
-            // 1st partial match MUST NOT reveal yet
-            val afterFirst = ArabicFuzzyMatcher.processPartialResult(session, partialText)
+            // 1st partial match MUST NOT reveal yet when stabilityThreshold = 2
+            val afterFirst = ArabicFuzzyMatcher.processPartialResult(session, partialText, stabilityThreshold = 2)
             assertEquals("Word $idx must wait for 2nd partial", idx, afterFirst.cursorIndex)
             assertEquals(1, afterFirst.partialPendingCount)
 
             // 2nd consecutive partial match MUST reveal immediately
-            val afterSecond = ArabicFuzzyMatcher.processPartialResult(afterFirst, partialText)
+            val afterSecond = ArabicFuzzyMatcher.processPartialResult(afterFirst, partialText, stabilityThreshold = 2)
             assertEquals("Word $idx must reveal on 2nd partial", idx + 1, afterSecond.cursorIndex)
             assertTrue(afterSecond.partialRevealedIndices.contains(idx))
             session = afterSecond
@@ -174,17 +174,17 @@ class FuzzyMatcherTest {
         assertEquals(15, session.words.size)
 
         // Single partial followed by noise MUST reset stability gate without revealing
-        val hitOnce = ArabicFuzzyMatcher.processPartialResult(session, "قل")
+        val hitOnce = ArabicFuzzyMatcher.processPartialResult(session, "قل", stabilityThreshold = 2)
         assertEquals(0, hitOnce.cursorIndex)
-        val afterNoise = ArabicFuzzyMatcher.processPartialResult(hitOnce, "صوت غير مطابق")
+        val afterNoise = ArabicFuzzyMatcher.processPartialResult(hitOnce, "صوت غير مطابق", stabilityThreshold = 2)
         assertEquals(0, afterNoise.cursorIndex)
         assertEquals(0, afterNoise.partialPendingCount)
 
         // Stream first 14 words with 2 consecutive unvocalized partials each
         for (idx in 0 until 14) {
             val plain = ArabicFuzzyMatcher.normalizeArabic(afterNoise.words[idx].displayText)
-            session = ArabicFuzzyMatcher.processPartialResult(session, plain)
-            session = ArabicFuzzyMatcher.processPartialResult(session, plain)
+            session = ArabicFuzzyMatcher.processPartialResult(session, plain, stabilityThreshold = 2)
+            session = ArabicFuzzyMatcher.processPartialResult(session, plain, stabilityThreshold = 2)
             assertEquals(idx + 1, session.cursorIndex)
         }
         assertEquals(14, session.partialRevealedIndices.size)
@@ -411,6 +411,122 @@ class FuzzyMatcherTest {
         assertEquals(100, session.accuracyPercent)
         assertEquals(100, session.onTimeRevealPercent)
     }
+
+    @Test
+    fun `uthmani script equivalence maps match standard arabic spelling including proclitics`() {
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("صلوة"), ArabicFuzzyMatcher.normalizeArabic("صلاة"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("زكوة"), ArabicFuzzyMatcher.normalizeArabic("زكاة"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("حيوة"), ArabicFuzzyMatcher.normalizeArabic("حياة"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("ربوا"), ArabicFuzzyMatcher.normalizeArabic("ربا"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("الرحمان"), ArabicFuzzyMatcher.normalizeArabic("ٱلرَّحْمَٰنِ"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("العلمين"), ArabicFuzzyMatcher.normalizeArabic("العالمين"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("السموت"), ArabicFuzzyMatcher.normalizeArabic("السماوات"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("الكتب"), ArabicFuzzyMatcher.normalizeArabic("الكتاب"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("اسحق"), ArabicFuzzyMatcher.normalizeArabic("اسحاق"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("اسمعيل"), ArabicFuzzyMatcher.normalizeArabic("اسماعيل"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("ابرهم"), ArabicFuzzyMatcher.normalizeArabic("ابراهيم"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("سليمن"), ArabicFuzzyMatcher.normalizeArabic("سليمان"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("لقمن"), ArabicFuzzyMatcher.normalizeArabic("لقمان"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("هرون"), ArabicFuzzyMatcher.normalizeArabic("هارون"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("قرءان"), ArabicFuzzyMatcher.normalizeArabic("قران"))
+        assertEquals(ArabicFuzzyMatcher.normalizeArabic("لاف"), ArabicFuzzyMatcher.normalizeArabic("ايلاف"))
+
+        // Attached proclitics (و، ب، ل)
+        assertEquals("والصلاه", ArabicFuzzyMatcher.normalizeArabic("وَٱلصَّلَوٰةَ"))
+        assertEquals("الربا", ArabicFuzzyMatcher.normalizeArabic("ٱلرِّبَوٰا۟"))
+        assertEquals("والقران", ArabicFuzzyMatcher.normalizeArabic("وَٱلْقُرْءَانِ"))
+    }
+
+    @Test
+    fun `zero-lag instant reveal at 70 percent works immediately on Al-Fatihah, An-Nas, and Al-Baqarah`() {
+        // 1) Al-Fatihah (29 words) — single partial per word reveals INSTANTLY with zero lag
+        val fatihah = listOf(
+            RecitationAyah(1, "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"),
+            RecitationAyah(2, "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ"),
+            RecitationAyah(3, "ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"),
+            RecitationAyah(4, "مَٰلِكِ يَوْمِ ٱلدِّينِ"),
+            RecitationAyah(5, "إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ"),
+            RecitationAyah(6, "ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ"),
+            RecitationAyah(7, "صِرَٰطَ ٱلَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ")
+        )
+        var sFatihah = ArabicFuzzyMatcher.createSession("الفاتحة", fatihah, 1, 7)
+        val fatihahSpoken = "بسم الله الرحمان الرحيم الحمد لله رب العالمين الرحمن الرحيم مالك يوم الدين اياك نعبد واياك نستعين اهدنا الصراط المستقيم صراط الذين انعمت عليهم غير المغضوب عليهم ولا الضالين".split(" ")
+        fatihahSpoken.forEachIndexed { idx, w ->
+            sFatihah = ArabicFuzzyMatcher.processPartialResult(sFatihah, w)
+            assertEquals("Zero-lag word $idx ($w)", idx + 1, sFatihah.cursorIndex)
+        }
+        assertTrue(sFatihah.isComplete)
+        assertEquals(100, sFatihah.accuracyPercent)
+        assertEquals(100, sFatihah.onTimeRevealPercent)
+
+        // 2) An-Nas (20 words)
+        val nas = listOf(
+            RecitationAyah(1, "قُلْ أَعُوذُ بِرَبِّ ٱلنَّاسِ"),
+            RecitationAyah(2, "مَلِكِ ٱلنَّاسِ"),
+            RecitationAyah(3, "إِلَٰهِ ٱلنَّاسِ"),
+            RecitationAyah(4, "مِن شَرِّ ٱلْوَسْوَاسِ ٱلْخَنَّاسِ"),
+            RecitationAyah(5, "ٱلَّذِي يُوَسْوِسُ فِي صُدُورِ ٱلنَّاسِ"),
+            RecitationAyah(6, "مِنَ ٱلْجِنَّةِ وَٱلنَّاسِ")
+        )
+        var sNas = ArabicFuzzyMatcher.createSession("الناس", nas, 1, 6)
+        assertEquals(20, sNas.words.size)
+        val nasSpoken = "قل اعوذ برب الناس ملك الناس اله الناس من شر الوسواس الخناس الذي يوسوس في صدور الناس من الجنة والناس".split(" ")
+        nasSpoken.forEach { w ->
+            sNas = ArabicFuzzyMatcher.processPartialResult(sNas, w)
+        }
+        assertTrue(sNas.isComplete)
+        assertEquals(100, sNas.accuracyPercent)
+
+        // 3) Al-Baqarah 2:1-3 (Muqatta'at الم + الكتاب + الصلاة)
+        val baqarah = listOf(
+            RecitationAyah(1, "الٓمٓ"),
+            RecitationAyah(2, "ذَٰلِكَ ٱلْكِتَٰبُ لَا رَيْبَۛ فِيهِۛ هُدࣰى لِّلْمُتَّقِينَ"),
+            RecitationAyah(3, "ٱلَّذِينَ يُؤْمِنُونَ بِٱلْغَيْبِ وَيُقِيمُونَ ٱلصَّلَوٰةَ وَمِمَّا رَزَقْنَٰهُمْ يُنفِقُونَ")
+        )
+        var sBaqarah = ArabicFuzzyMatcher.createSession("البقرة", baqarah, 1, 3)
+        val baqarahTokens = listOf("الف لام ميم") +
+            "ذلك الكتاب لا ريب فيه هدى للمتقين الذين يؤمنون بالغيب ويقيمون الصلاة ومما رزقناهم ينفقون".split(" ")
+        baqarahTokens.forEach { w ->
+            sBaqarah = ArabicFuzzyMatcher.processPartialResult(sBaqarah, w)
+        }
+        assertTrue(sBaqarah.isComplete)
+        assertEquals(100, sBaqarah.accuracyPercent)
+    }
+
+    @Test
+    fun `auto jump matcher detects surah and ayah from spoken phrase and weak ayah parser extracts mistakes`() {
+        val names = mapOf(1 to "الفاتحة", 2 to "البقرة", 50 to "ق", 114 to "الناس")
+        val index = listOf(
+            com.example.domain.IndexedAyah(1, 2, "الحمد لله رب العالمين", listOf("الحمد", "لله", "رب", "العالمين")),
+            com.example.domain.IndexedAyah(2, 2, "ذلك الكتاب لا ريب فيه هدي للمتقين", listOf("ذلك", "الكتاب", "لا", "ريب", "فيه", "هدي", "للمتقين")),
+            com.example.domain.IndexedAyah(50, 1, "ق والقران المجيد", listOf("ق", "والقران", "المجيد")),
+            com.example.domain.IndexedAyah(114, 1, "قل اعوذ برب الناس", listOf("قل", "اعوذ", "برب", "الناس"))
+        )
+
+        val mNas = com.example.domain.AutoJumpMatcher.findBestMatch("قل اعوذ برب الناس", index, names)
+        assertEquals(114, mNas?.surahNumber)
+        assertEquals(1, mNas?.ayahNumber)
+
+        val mQaf = com.example.domain.AutoJumpMatcher.findBestMatch("قاف والقرآن المجيد", index, names)
+        assertEquals(50, mQaf?.surahNumber)
+        assertEquals(1, mQaf?.ayahNumber)
+
+        val mBaqarah = com.example.domain.AutoJumpMatcher.findBestMatch("ذلك الكتاب لا ريب فيه", index, names)
+        assertEquals(2, mBaqarah?.surahNumber)
+        assertEquals(2, mBaqarah?.ayahNumber)
+
+        val points = listOf(
+            com.example.data.model.ForgettingPointUi(1L, 1L, "سورة الفاتحة - آية 4 (مَالِكِ)", "نسيان", false, 0L),
+            com.example.data.model.ForgettingPointUi(2L, 1L, "سورة الناس - آية 2 (مَلِكِ)", "نسيان", true, 0L),
+            com.example.data.model.ForgettingPointUi(3L, 1L, "سورة ق - آية 1 (قٓۚ)", "تردد", false, 0L)
+        )
+        val targets = com.example.domain.WeakAyahParser.extractTargets(
+            points = points,
+            surahNameToNumber = mapOf("الفاتحة" to 1, "الناس" to 114, "ق" to 50)
+        )
+        assertEquals(listOf(1 to 4, 50 to 1), targets)
+    }
 }
+
 
 

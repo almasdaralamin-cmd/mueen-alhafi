@@ -99,6 +99,7 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
     val surahList by viewModel.surahList.collectAsStateWithLifecycle()
     val activeRecitationPassage by viewModel.activeRecitationPassage.collectAsStateWithLifecycle()
     val isLoadingRecitationPassage by viewModel.isLoadingRecitationPassage.collectAsStateWithLifecycle()
+    val pendingAutoJumpAyah by viewModel.pendingAutoJumpAyah.collectAsStateWithLifecycle()
     val activeSurahOverview by viewModel.activeSurahOverview.collectAsStateWithLifecycle()
     val officialPhrases by viewModel.officialPhrases.collectAsStateWithLifecycle()
     val isLoadingPhrases by viewModel.isLoadingPhrases.collectAsStateWithLifecycle()
@@ -194,7 +195,12 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
                             viewModel = viewModel,
                             settings = settings,
                             persons = persons,
-                            isGeneratingPdf = isGeneratingPdf
+                            isGeneratingPdf = isGeneratingPdf,
+                            onReviewMistakes = { person ->
+                                viewModel.loadWeakAyahsForPerson(person) {
+                                    currentTab = MainTab.RECITATION
+                                }
+                            }
                         )
                         MainTab.RECITATION -> RecitationScreen(
                             settings = settings,
@@ -202,7 +208,11 @@ private fun MueenAppRoot(viewModel: MainViewModel = viewModel()) {
                             surahList = surahList,
                             activePassage = activeRecitationPassage,
                             isLoadingPassage = isLoadingRecitationPassage,
+                            pendingAutoJumpAyah = pendingAutoJumpAyah,
+                            onConsumeAutoJumpAyah = { viewModel.clearPendingAutoJumpAyah() },
                             onSelectSurah = { viewModel.loadRecitationSurah(it) },
+                            onAutoJumpVoice = { spoken -> viewModel.detectAndJumpByVoice(spoken) },
+                            onReviewMistakes = { person -> viewModel.loadWeakAyahsForPerson(person) },
                             onSaveSessionToPerson = { person, session ->
                                 viewModel.saveRecitationToPerson(person, session)
                             }

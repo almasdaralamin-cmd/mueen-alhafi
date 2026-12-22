@@ -27,7 +27,9 @@ import com.example.data.model.UserDhikrStatus
 import com.example.data.model.UserDhikrUi
 import com.example.data.recitation.SafeExternalLinks
 import com.example.data.repository.MueenRepository
+import com.example.domain.AutoJumpMatch
 import com.example.domain.RecitationSessionState
+import com.example.domain.WeakAyahParser
 import com.example.pdf.CertificatePdfGenerator
 import com.example.pdf.PdfReportGenerator
 import com.example.pdf.PdfShareHelper
@@ -122,6 +124,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingRecitationPassage = MutableStateFlow(false)
     val isLoadingRecitationPassage: StateFlow<Boolean> = _isLoadingRecitationPassage.asStateFlow()
 
+    private val _pendingAutoJumpAyah = MutableStateFlow<Int?>(null)
+    val pendingAutoJumpAyah: StateFlow<Int?> = _pendingAutoJumpAyah.asStateFlow()
+
     private val _activeSurahOverview = MutableStateFlow<Map<Int, Pair<String, String>>>(emptyMap())
     val activeSurahOverview: StateFlow<Map<Int, Pair<String, String>>> = _activeSurahOverview.asStateFlow()
 
@@ -204,10 +209,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadRecitationSurah(surahNumber: Int) {
+    fun loadRecitationSurah(surahNumber: Int, startAyah: Int? = null) {
         val meta = _surahList.value.firstOrNull { it.number == surahNumber } ?: return
         viewModelScope.launch {
             _isLoadingRecitationPassage.value = true
+            _pendingAutoJumpAyah.value = startAyah
             runCatching {
                 _activeRecitationPassage.value = repository.loadOfficialSurahPassage(
                     surahNumber = meta.number,
@@ -215,6 +221,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.onFailure {
                 _messages.tryEmit("تعذر قراءة سورة ${meta.name} من المرجع المحلي.")
+            }
+            _isLoadingRecitationPassage.value = false
+        }
+    }
+
+    fun clearPendingAutoJumpAyah() {
+        _pendingAutoJumpAyah.value = null
+    }
+
+    suspend fun detectAndJumpByVoice(spokenText: String): AutoJumpMatch? {
+        val nameMap = _surahList.value.associate { it.number to it.name }
+        if (nameMap.isEmpty()) return null
+        val match = repository.detectAyahBySpokenPhrase(spokenText, nameMap) ?: return null
+        loadRecitationSurah(match.surahNumber, startAyah = match.ayahNumber)
+        _messages.tryEmit("تم الانتقال تلقائياً إلى سورة ${match.surahName} — آية ${match.ayahNumber}")
+        return match
+    }
+
+    fun loadWeakAyahsForPerson(person: PersonWithStats, onLoaded: () -> Unit = {}) {
+        val nameToNum = _surahList.value.associate { it.name to it.number }
+        val numToName = _surahList.value.associate { it.number to it.name }
+        val targets = WeakAyahParser.extractTargets(person.forgettingPoints, nameToNum)
+        if (targets.isEmpty()) {
+            _messages.tryEmit("لا توجد مواضع نسيان مسجلة مرتبطة بآيات للمراجعة.")
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingRecitationPassage.value = true
+            _pendingAutoJumpAyah.value = null
+            runCatching {
+                _activeRecitationPassage.value = repository.loadWeakAyahsPassage(
+                    title = "مراجعة أخطائي",
+                    targets = targets,
+                    surahNames = numToName
+                )
+                onLoaded()
+            }.onFailure {
+                _messages.tryEmit("تعذر تجهيز جلسة مراجعة الأخطاء.")
             }
             _isLoadingRecitationPassage.value = false
         }
@@ -241,7 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 _tafsirEntries.value = repository.loadOfficialTafsirForSurah(source, meta)
             }.onFailure {
-                _messages.tryEmit("تعذر قراءة التفسير من ${source.fileName}.")
+                _messages.tryEmit("تعذر قراءة التفسير من ${source.labelAr}.")
             }
             _isLoadingTafsir.value = false
         }

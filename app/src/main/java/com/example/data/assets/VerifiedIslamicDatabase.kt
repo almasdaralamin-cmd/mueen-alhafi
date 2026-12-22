@@ -9,6 +9,10 @@ import com.example.data.model.RecitationPassage
 import com.example.data.model.SurahMeta
 import com.example.data.model.TafsirEntry
 import com.example.data.model.TafsirSource
+import com.example.domain.ArabicFuzzyMatcher
+import com.example.domain.AutoJumpMatch
+import com.example.domain.AutoJumpMatcher
+import com.example.domain.IndexedAyah
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -125,6 +129,7 @@ class VerifiedIslamicDatabase(private val context: Context) {
     @Volatile private var tafsirADb: SQLiteDatabase? = null
     @Volatile private var tafsirBDb: SQLiteDatabase? = null
     @Volatile private var cachedPhraseEntries: List<MutashabihaEntry>? = null
+    @Volatile private var cachedAyahIndex: List<IndexedAyah>? = null
 
     private fun ensureCopiedAndOpen(assetName: String): SQLiteDatabase {
         val dbFile: File = context.getDatabasePath(assetName)
@@ -411,6 +416,96 @@ class VerifiedIslamicDatabase(private val context: Context) {
         }
         cachedPhraseEntries = entries
         entries
+    }
+
+    /**
+     * Builds (once, lazily on IO) a normalized index of all 6,236 ayahs from `digital-khatt-v2.db`
+     * for instant offline Auto-Jump voice detection.
+     */
+    private fun getOrBuildAyahIndex(): List<IndexedAyah> {
+        cachedAyahIndex?.let { return it }
+        synchronized(copyLock) {
+            cachedAyahIndex?.let { return it }
+            val db = getQuranDb()
+            val wordsByKey = linkedMapOf<Pair<Int, Int>, MutableList<String>>()
+            db.rawQuery(
+                "SELECT surah, ayah, text FROM words ORDER BY surah ASC, ayah ASC, word ASC",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val s = cursor.getInt(0)
+                    val a = cursor.getInt(1)
+                    val txt = cursor.getString(2).orEmpty()
+                    if (!OfficialAssetParser.isAyahNumberMarker(txt)) {
+                        wordsByKey.getOrPut(s to a) { mutableListOf() }.add(txt)
+                    }
+                }
+            }
+            val built = wordsByKey.map { (key, wordList) ->
+                val norm = ArabicFuzzyMatcher.normalizeArabic(wordList.joinToString(" "))
+                IndexedAyah(
+                    surahNumber = key.first,
+                    ayahNumber = key.second,
+                    normalizedText = norm,
+                    tokens = norm.split(' ').filter { it.isNotEmpty() }
+                )
+            }
+            cachedAyahIndex = built
+            return built
+        }
+    }
+
+    /**
+     * Detects which Surah and Ayah a student began reciting (Auto-Jump) using 2+ spoken words.
+     */
+    suspend fun detectAyahBySpokenPhrase(
+        spokenText: String,
+        surahNames: Map<Int, String>
+    ): AutoJumpMatch? = withContext(Dispatchers.Default) {
+        val index = withContext(Dispatchers.IO) { getOrBuildAyahIndex() }
+        AutoJumpMatcher.findBestMatch(
+            spokenText = spokenText,
+            index = index,
+            surahNames = surahNames,
+            minScore = 0.70
+        )
+    }
+
+    /**
+     * Loads a custom recitation passage containing only the student's weak/forgotten ayahs
+     * for targeted "مراجعة أخطائي" practice sessions.
+     */
+    suspend fun loadSpecificAyahsPassage(
+        title: String,
+        targets: List<Pair<Int, Int>>,
+        surahNames: Map<Int, String>
+    ): RecitationPassage = withContext(Dispatchers.IO) {
+        val db = getQuranDb()
+        val ayahs = mutableListOf<RecitationAyah>()
+        for ((surahNum, ayahNum) in targets.distinct().take(20)) {
+            val words = mutableListOf<String>()
+            db.rawQuery(
+                "SELECT text FROM words WHERE surah = ? AND ayah = ? ORDER BY word ASC",
+                arrayOf(surahNum.toString(), ayahNum.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val token = cursor.getString(0).orEmpty()
+                    if (!OfficialAssetParser.isAyahNumberMarker(token)) {
+                        words.add(token)
+                    }
+                }
+            }
+            if (words.isNotEmpty()) {
+                ayahs.add(RecitationAyah(number = ayahNum, text = words.joinToString(" ")))
+            }
+        }
+        val firstSurah = targets.firstOrNull()?.first ?: 1
+        RecitationPassage(
+            surahNumber = -1,
+            surahName = title.ifBlank { surahNames[firstSurah] ?: "مراجعة أخطائي" },
+            sourceReference = "$QURAN_REF_LABEL — مراجعة الآيات الضعيفة",
+            ayahs = ayahs
+        )
     }
 
     fun close() {

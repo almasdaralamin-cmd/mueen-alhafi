@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -73,6 +74,7 @@ fun TrackingScreen(
     settings: AppSettings,
     persons: List<PersonWithStats>,
     isGeneratingPdf: Boolean,
+    onReviewMistakes: (PersonWithStats) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -256,6 +258,7 @@ fun TrackingScreen(
                             person = person,
                             onLogProgress = { loggingPerson = person },
                             onManageForgetting = { forgettingPersonId = person.id },
+                            onReviewMistakes = { onReviewMistakes(person) },
                             onIssueCertificate = { certificatePerson = person },
                             onEdit = { editingPerson = person },
                             onDelete = { deletingPerson = person }
@@ -358,6 +361,7 @@ private fun PersonTrackingCard(
     person: PersonWithStats,
     onLogProgress: () -> Unit,
     onManageForgetting: () -> Unit,
+    onReviewMistakes: () -> Unit,
     onIssueCertificate: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -562,6 +566,29 @@ private fun PersonTrackingCard(
                     Icon(Icons.Outlined.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("شهادة", maxLines = 1)
+                }
+            }
+
+            if (person.unresolvedForgettingCount > 0) {
+                OutlinedButton(
+                    onClick = onReviewMistakes,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("review_mistakes_button_${person.id}"),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f))
+                ) {
+                    Icon(
+                        Icons.Outlined.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "مراجعة أخطائي (${person.unresolvedForgettingCount})",
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 

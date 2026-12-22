@@ -203,6 +203,17 @@ class MueenRepository(
         surahNames: Map<Int, String>
     ): List<MutashabihaEntry> = officialDb.loadPhrasesMutashabihat(surahNames)
 
+    suspend fun detectAyahBySpokenPhrase(
+        spokenText: String,
+        surahNames: Map<Int, String>
+    ) = officialDb.detectAyahBySpokenPhrase(spokenText, surahNames)
+
+    suspend fun loadWeakAyahsPassage(
+        title: String,
+        targets: List<Pair<Int, Int>>,
+        surahNames: Map<Int, String>
+    ): RecitationPassage = officialDb.loadSpecificAyahsPassage(title, targets, surahNames)
+
     suspend fun addPerson(
         name: String,
         category: PersonCategory,

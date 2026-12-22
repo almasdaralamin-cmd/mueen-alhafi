@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.data.model.ForgettingPointUi
 import com.example.data.model.RecitationAyah
 import kotlin.math.max
 import kotlin.math.min
@@ -9,7 +10,8 @@ data class RecitationWord(
     val index: Int,
     val ayahNumber: Int,
     val displayText: String,
-    val normalizedText: String
+    val normalizedText: String,
+    val labelPrefix: String = ""
 )
 
 data class RecitationMistake(
@@ -20,9 +22,114 @@ data class RecitationMistake(
 )
 
 /**
+ * Represents a normalized ayah row used by offline Auto-Jump voice detection.
+ */
+data class IndexedAyah(
+    val surahNumber: Int,
+    val ayahNumber: Int,
+    val normalizedText: String,
+    val tokens: List<String>
+)
+
+data class AutoJumpMatch(
+    val surahNumber: Int,
+    val surahName: String,
+    val ayahNumber: Int,
+    val score: Double
+)
+
+/**
+ * Parses unresolved forgetting-point location labels (e.g. `"سورة الفاتحة - آية 4 (مَالِكِ)"`)
+ * back into `(surahName, ayahNumber)` pairs for targeted "مراجعة أخطائي" sessions.
+ */
+object WeakAyahParser {
+    private val LOCATION_REGEX = Regex("سورة\\s+(.+?)\\s*[-—]\\s*آية\\s+(\\d+)")
+
+    fun extractTargets(
+        points: List<ForgettingPointUi>,
+        surahNameToNumber: Map<String, Int>
+    ): List<Pair<Int, Int>> {
+        val seen = linkedSetOf<Pair<Int, Int>>()
+        val normalizedMap = surahNameToNumber.entries.associate { (name, num) ->
+            ArabicFuzzyMatcher.normalizeArabic(name) to num
+        }
+        for (pt in points) {
+            if (pt.resolved) continue
+            val m = LOCATION_REGEX.find(pt.locationText) ?: continue
+            val rawName = m.groupValues[1].trim()
+            val ayahNum = m.groupValues[2].toIntOrNull() ?: continue
+            val surahNum = surahNameToNumber[rawName]
+                ?: normalizedMap[ArabicFuzzyMatcher.normalizeArabic(rawName)]
+                ?: continue
+            seen.add(surahNum to ayahNum)
+        }
+        return seen.toList()
+    }
+}
+
+/**
+ * Pure-Kotlin Auto-Jump matcher finding the best starting `(surahNumber, ayahNumber)`
+ * for 2+ spoken Arabic words against an indexed Quran corpus.
+ */
+object AutoJumpMatcher {
+    fun findBestMatch(
+        spokenText: String,
+        index: List<IndexedAyah>,
+        surahNames: Map<Int, String>,
+        minScore: Double = 0.70
+    ): AutoJumpMatch? {
+        val spokenTokens = ArabicFuzzyMatcher.normalizeArabic(spokenText)
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+        if (spokenTokens.size < 2 || index.isEmpty()) return null
+
+        val queryWindow = spokenTokens.take(6)
+        var best: IndexedAyah? = null
+        var bestScore = 0.0
+
+        for (entry in index) {
+            if (entry.tokens.isEmpty()) continue
+            // Fast check: score best contiguous span match starting from beginning of ayah
+            var exactOrCloseHits = 0.0
+            val compareLen = min(queryWindow.size, entry.tokens.size)
+            for (i in 0 until compareLen) {
+                val s = ArabicFuzzyMatcher.similarity(queryWindow[i], entry.tokens[i])
+                if (s >= 0.70) exactOrCloseHits += s
+            }
+            var candidateScore = exactOrCloseHits / queryWindow.size.toDouble()
+
+            // Also check best sliding window inside longer ayahs if prefix didn't score strongly
+            if (candidateScore < 0.85 && entry.tokens.size > queryWindow.size) {
+                for (start in 1..(entry.tokens.size - queryWindow.size)) {
+                    var windowHits = 0.0
+                    for (i in queryWindow.indices) {
+                        val s = ArabicFuzzyMatcher.similarity(queryWindow[i], entry.tokens[start + i])
+                        if (s >= 0.70) windowHits += s
+                    }
+                    val sc = windowHits / queryWindow.size.toDouble()
+                    if (sc > candidateScore) candidateScore = sc
+                }
+            }
+
+            if (candidateScore > bestScore) {
+                bestScore = candidateScore
+                best = entry
+            }
+        }
+
+        val winner = best ?: return null
+        if (bestScore < minScore) return null
+        return AutoJumpMatch(
+            surahNumber = winner.surahNumber,
+            surahName = surahNames[winner.surahNumber] ?: "سورة ${winner.surahNumber}",
+            ayahNumber = winner.ayahNumber,
+            score = bestScore
+        )
+    }
+}
+
+/**
  * Immutable session state for Tartil-style progressive reveal recitation.
- * Tracks a 2-consecutive-partial-result stability gate, 2-consecutive-word confirmation,
- * short-word backfill, smart ayah backtracking, and on-time partial reveal ratio.
  */
 data class RecitationSessionState(
     val surahName: String,
@@ -33,15 +140,13 @@ data class RecitationSessionState(
     val skippedIndices: Set<Int> = emptySet(),
     val mistakes: List<RecitationMistake> = emptyList(),
     val lastFeedback: String = "",
-    // 2-consecutive-partial stability tracking
     val partialPendingIndex: Int = -1,
     val partialPendingCount: Int = 0,
-    // Metrics for on-time reveal rate
     val partialRevealedIndices: Set<Int> = emptySet(),
     val finalRevealedIndices: Set<Int> = emptySet(),
-    // Monotonic counters to trigger crisp haptic pulses on state transitions
     val revealEventCounter: Int = 0,
-    val mistakeEventCounter: Int = 0
+    val mistakeEventCounter: Int = 0,
+    val isReviewMistakesMode: Boolean = false
 ) {
     val isComplete: Boolean get() = words.isNotEmpty() && cursorIndex >= words.size
 
@@ -50,6 +155,13 @@ data class RecitationSessionState(
             words.isEmpty() -> 1
             cursorIndex < words.size -> words[cursorIndex].ayahNumber
             else -> words.last().ayahNumber
+        }
+
+    val currentAyahKey: String
+        get() = when {
+            words.isEmpty() -> ""
+            cursorIndex < words.size -> "${words[cursorIndex].labelPrefix}${words[cursorIndex].ayahNumber}"
+            else -> "${words.last().labelPrefix}${words.last().ayahNumber}"
         }
 
     val accuracyPercent: Int
@@ -62,10 +174,6 @@ data class RecitationSessionState(
                 .coerceIn(0, 100)
         }
 
-    /**
-     * Percentage of revealed words that were caught and revealed immediately
-     * via streaming partial results.
-     */
     val onTimeRevealPercent: Int
         get() {
             if (revealedIndices.isEmpty()) return 0
@@ -77,15 +185,45 @@ data class RecitationSessionState(
 
 object ArabicFuzzyMatcher {
 
-    // Covers standard Arabic diacritics, tatweel, Quranic stop/annotation signs,
-    // and Arabic Extended-A Quranic marks used in digital-khatt-v2.db (e.g., ࣱ ࣰ ۢ).
+    // Strips dagger alef (\u0670), standard diacritics, tatweel, Quranic stop signs,
+    // and Arabic Extended-A marks used in digital-khatt-v2.db (e.g., ࣱ ࣰ ۢ).
     private val DIACRITICS_REGEX = Regex("[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u08D3-\u08FF]")
     private val NON_ARABIC_LETTERS_REGEX = Regex("[^\u0621-\u064A0-9\\s]")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
+    // Uthmani script -> standard Arabic orthography equivalence map (after diacritics & hamza normalization).
+    private val UTHMANI_WORD_MAP: Map<String, String> = mapOf(
+        "صلوه" to "صلاه",
+        "الصلوه" to "الصلاه",
+        "زكوه" to "زكاه",
+        "الزكوه" to "الزكاه",
+        "حيوه" to "حياه",
+        "الحيوه" to "الحياه",
+        "ربوا" to "ربا",
+        "الربوا" to "الربا",
+        "الرحمان" to "الرحمن",
+        "رحمان" to "رحمن",
+        "العلمين" to "العالمين",
+        "علمين" to "عالمين",
+        "السموت" to "السماوات",
+        "سموت" to "سماوات",
+        "الكتب" to "الكتاب",
+        "اسحق" to "اسحاق",
+        "اسمعيل" to "اسماعيل",
+        "ابرهم" to "ابراهيم",
+        "ابرهيم" to "ابراهيم",
+        "سليمن" to "سليمان",
+        "لقمن" to "لقمان",
+        "هرون" to "هارون",
+        "قرءان" to "قران",
+        "القرءان" to "القران",
+        "لاف" to "ايلاف"
+    )
+
+    private val ATTACHED_PREFIXES = charArrayOf('و', 'ف', 'ب', 'ل', 'ك')
+
     // Ordered strictly longest-first so longer Muqatta'at match before shorter prefixes.
     private val MUQATTAAT_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
-        // Multi-word forms (normalized letters, hamzas already mapped to bare alef)
         phraseRegex("كاف هاء? ياء? عين صاد") to "كهيعص",
         phraseRegex("الف لام ميم صاد") to "المص",
         phraseRegex("الف لام ميم راء?") to "المر",
@@ -100,7 +238,6 @@ object ArabicFuzzyMatcher {
         phraseRegex("ياسين") to "يس",
         phraseRegex("حا[ء]? ميم") to "حم",
         phraseRegex("حاميم") to "حم",
-        // Standalone single-letter spoken names
         phraseRegex("قاف") to "ق",
         phraseRegex("صاد") to "ص",
         phraseRegex("نون") to "ن"
@@ -109,8 +246,7 @@ object ArabicFuzzyMatcher {
     private fun phraseRegex(pattern: String): Regex =
         Regex("(?<=^|\\s)(?:$pattern)(?=\\s|$)")
 
-    // Phonetic confusion groups commonly swapped by on-device Arabic speech engines:
-    // س/ص, ت/ط, ذ/ز, ض/ظ, ك/ق
+    // Phonetic confusion groups commonly swapped by on-device Arabic speech engines
     private val PHONETIC_GROUPS: List<Set<Char>> = listOf(
         setOf('س', 'ص'),
         setOf('ت', 'ط'),
@@ -121,6 +257,25 @@ object ArabicFuzzyMatcher {
 
     private fun arePhoneticallyClose(a: Char, b: Char): Boolean =
         PHONETIC_GROUPS.any { a in it && b in it }
+
+    private fun normalizeUthmaniToken(token: String): String {
+        UTHMANI_WORD_MAP[token]?.let { return it }
+        // Support common attached single-letter Arabic proclitics (و، ف، ب، ل، ك)
+        if (token.length >= 4 && token[0] in ATTACHED_PREFIXES) {
+            val rest = token.substring(1)
+            UTHMANI_WORD_MAP[rest]?.let { return "${token[0]}$it" }
+            // Also handle Uthmani `بِٱلْ` / `وَلِ` / `فَٱلْ`
+            if (rest.startsWith("ل") && rest.length >= 4) {
+                val inner = rest.substring(1)
+                UTHMANI_WORD_MAP[inner]?.let { return "${token[0]}ل$it" }
+            }
+        }
+        // Fallback for `قرءان` anywhere inside a word (e.g., `بقرءان` / `والقرءان`)
+        if (token.contains("قرءان")) {
+            return token.replace("قرءان", "قران")
+        }
+        return token
+    }
 
     fun normalizeArabic(input: String): String {
         if (input.isBlank()) return ""
@@ -139,19 +294,32 @@ object ArabicFuzzyMatcher {
             .trim()
 
         if (normalized.isEmpty()) return ""
+
+        // Convert spoken Muqatta'at first (multi-word phrases before single words)
         for ((regex, replacement) in MUQATTAAT_REPLACEMENTS) {
             normalized = normalized.replace(regex, replacement)
         }
-        return normalized.replace(WHITESPACE_REGEX, " ").trim()
+
+        // Apply Uthmani <-> standard spelling equivalences per word
+        return normalized
+            .split(WHITESPACE_REGEX)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { normalizeUthmaniToken(it) }
+            .trim()
     }
 
     fun createSession(
         surahName: String,
         ayahs: List<RecitationAyah>,
         fromAyah: Int,
-        toAyah: Int
+        toAyah: Int,
+        isReviewMistakesMode: Boolean = false
     ): RecitationSessionState {
-        val selected = ayahs.filter { it.number in fromAyah..toAyah }
+        val selected = if (isReviewMistakesMode) {
+            ayahs
+        } else {
+            ayahs.filter { it.number in fromAyah..toAyah }
+        }
         var globalIdx = 0
         val words = buildList {
             selected.forEach { ayah ->
@@ -164,13 +332,18 @@ object ArabicFuzzyMatcher {
                                 index = globalIdx++,
                                 ayahNumber = ayah.number,
                                 displayText = token,
-                                normalizedText = normalizeArabic(token)
+                                normalizedText = normalizeArabic(token),
+                                labelPrefix = if (isReviewMistakesMode) "${ayah.number}:" else ""
                             )
                         )
                     }
             }
         }
-        return RecitationSessionState(surahName = surahName, words = words)
+        return RecitationSessionState(
+            surahName = surahName,
+            words = words,
+            isReviewMistakesMode = isReviewMistakesMode
+        )
     }
 
     /**
@@ -189,22 +362,17 @@ object ArabicFuzzyMatcher {
 
     /**
      * Evaluates a live streaming partial transcript against expected words from [cursorIndex]
-     * using a **5-word window** (ignoring tashkeel, normalizing Muqatta'at, 75% phonetic Levenshtein).
+     * using a **5-word window**, **70% phonetic Levenshtein threshold**, and
+     * **Zero-Lag Reveal** (`stabilityThreshold = 1` by default: reveals immediately upon matching).
      *
-     * Reveals immediately when EITHER:
-     * 1. The matched word stays stable in **2 consecutive partial results** ([stabilityThreshold] = 2), OR
-     * 2. **2 consecutive expected words** match inside the current partial transcript.
-     *
-     * Also automatically backfills any immediately preceding short word (length 2–3, e.g., "قُل", "هُوَ")
-     * without logging it as a mistake, and gracefully ignores **Smart Backtrack** repeats of the
-     * beginning of the current ayah.
+     * Callers needing a stricter multi-partial stability gate may explicitly pass `stabilityThreshold = 2`.
      */
     fun processPartialResult(
         state: RecitationSessionState,
         partialTranscript: String,
-        similarityThreshold: Double = 0.75,
+        similarityThreshold: Double = 0.70,
         windowSize: Int = 5,
-        stabilityThreshold: Int = 2
+        stabilityThreshold: Int = 1
     ): RecitationSessionState {
         if (state.isComplete) return state
         val tokens = normalizeArabic(partialTranscript)
@@ -216,7 +384,7 @@ object ArabicFuzzyMatcher {
         val maxIndex = min(state.words.lastIndex, cursor + windowSize - 1)
         val recentTokens = tokens.takeLast(windowSize)
 
-        // 1) Check for 2 consecutive expected words matching in the partial transcript -> immediate reveal!
+        // 1) Check for 2 consecutive expected words matching -> instant reveal + short-word backfill
         val consecutiveMatchEnd = findConsecutivePairMatchEnd(
             state = state,
             tokens = recentTokens,
@@ -229,8 +397,7 @@ object ArabicFuzzyMatcher {
                 state = state,
                 targetIndex = consecutiveMatchEnd,
                 fromPartial = true,
-                allowShortWordBackfill = true,
-                thresholdUsed = similarityThreshold
+                allowShortWordBackfill = true
             )
         }
 
@@ -246,7 +413,7 @@ object ArabicFuzzyMatcher {
             val tailToken = tokens.last()
             for (idx in cursor..maxIndex) {
                 val score = similarity(tailToken, state.words[idx].normalizedText)
-                val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.78)
+                val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.75)
                 if (score >= needed && score > bestScore) {
                     bestScore = score
                     bestIdx = idx
@@ -256,7 +423,7 @@ object ArabicFuzzyMatcher {
                 for (token in recentTokens) {
                     for (idx in cursor..maxIndex) {
                         val score = similarity(token, state.words[idx].normalizedText)
-                        val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.78)
+                        val needed = if (idx == cursor) similarityThreshold else max(similarityThreshold, 0.75)
                         if (score >= needed) {
                             bestIdx = idx
                             bestScore = score
@@ -268,7 +435,7 @@ object ArabicFuzzyMatcher {
             }
         }
 
-        // 3) Smart Backtrack: if no forward word matched, check if reader restarted current ayah
+        // 3) Smart Backtrack: repeating words from current ayah is never logged as an error
         if (bestIdx == -1) {
             if (isCurrentAyahBacktrack(state, tokens, similarityThreshold)) {
                 return state.copy(
@@ -280,7 +447,7 @@ object ArabicFuzzyMatcher {
             return state.copy(partialPendingIndex = -1, partialPendingCount = 0)
         }
 
-        // Wait for 2 consecutive partial hits for single-word confirmation
+        // Optional stability gate (default 1 = Zero-Lag instant reveal)
         val newCount = if (state.partialPendingIndex == bestIdx) state.partialPendingCount + 1 else 1
         if (newCount < stabilityThreshold) {
             return state.copy(
@@ -294,15 +461,10 @@ object ArabicFuzzyMatcher {
             state = state,
             targetIndex = bestIdx,
             fromPartial = true,
-            allowShortWordBackfill = true,
-            thresholdUsed = similarityThreshold
+            allowShortWordBackfill = true
         )
     }
 
-    /**
-     * Checks if [tokens] contain two consecutive words matching `state.words[i]` and `state.words[i + 1]`
-     * within `cursor..maxIndex`. Returns the ending index (`i + 1`) or `-1` if none matched.
-     */
     private fun findConsecutivePairMatchEnd(
         state: RecitationSessionState,
         tokens: List<String>,
@@ -325,24 +487,17 @@ object ArabicFuzzyMatcher {
         return -1
     }
 
-    /**
-     * Reveals words from `cursor` through [targetIndex]. If [allowShortWordBackfill] is true,
-     * short unrevealed words (normalized length 1..3, e.g., "قُل", "هُوَ", "مِن") immediately
-     * preceding the matched target are revealed cleanly WITHOUT being logged as mistakes.
-     */
     private fun commitRevealUpTo(
         state: RecitationSessionState,
         targetIndex: Int,
         fromPartial: Boolean,
-        allowShortWordBackfill: Boolean,
-        @Suppress("UNUSED_PARAMETER") thresholdUsed: Double
+        allowShortWordBackfill: Boolean
     ): RecitationSessionState {
         val cursor = state.cursorIndex
         val backfilled = mutableSetOf<Int>()
         val newlySkipped = mutableSetOf<Int>()
 
         if (targetIndex > cursor) {
-            // Check preceding indices from cursor until targetIndex
             for (idx in cursor until targetIndex) {
                 val len = state.words[idx].normalizedText.length
                 if (allowShortWordBackfill && len in 1..3) {
@@ -386,11 +541,6 @@ object ArabicFuzzyMatcher {
         )
     }
 
-    /**
-     * Detects when the reciter intentionally restarts from the beginning of the current ayah
-     * to steady their recitation. Returns true if the spoken token(s) match already-revealed
-     * words within the current ayah prior to [RecitationSessionState.cursorIndex].
-     */
     private fun isCurrentAyahBacktrack(
         state: RecitationSessionState,
         tokens: List<String>,
@@ -402,28 +552,17 @@ object ArabicFuzzyMatcher {
         val priorAyahIndices = (0 until cursor).filter { state.words[it].ayahNumber == ayahNum }
         if (priorAyahIndices.isEmpty()) return false
 
-        // Single repeated word from the current ayah prefix
-        if (tokens.size == 1) {
-            return priorAyahIndices.any { idx ->
-                similarity(tokens[0], state.words[idx].normalizedText) >= threshold
-            }
-        }
-        // Contiguous subsequence match anywhere inside the current ayah prefix
         val tail = tokens.last()
         return priorAyahIndices.any { idx ->
             similarity(tail, state.words[idx].normalizedText) >= threshold
         }
     }
 
-    /**
-     * Reconciles a finalized utterance against words revealed during the same utterance
-     * by partial results, forwarding only trailing unrevealed words.
-     */
     fun processFinalFallback(
         state: RecitationSessionState,
         finalTranscript: String,
         utteranceStartCursor: Int,
-        similarityThreshold: Double = 0.75,
+        similarityThreshold: Double = 0.70,
         maxSkip: Int = 5
     ): RecitationSessionState {
         if (state.isComplete) return state
@@ -442,7 +581,7 @@ object ArabicFuzzyMatcher {
                 tokenPtr++
             } else {
                 if (wordPtr + 1 < state.cursorIndex &&
-                    similarity(tokens[tokenPtr], state.words[wordPtr + 1].normalizedText) >= 0.78
+                    similarity(tokens[tokenPtr], state.words[wordPtr + 1].normalizedText) >= 0.75
                 ) {
                     wordPtr += 2
                     tokenPtr++
@@ -464,14 +603,10 @@ object ArabicFuzzyMatcher {
         )
     }
 
-    /**
-     * Processes one or more finalized spoken Arabic words against the current cursor,
-     * preserving Smart Backtrack (no false errors when repeating the beginning of the current ayah).
-     */
     fun processSpokenInput(
         state: RecitationSessionState,
         spokenText: String,
-        similarityThreshold: Double = 0.75,
+        similarityThreshold: Double = 0.70,
         maxSkip: Int = 5
     ): RecitationSessionState {
         val tokens = normalizeArabic(spokenText)
@@ -508,8 +643,6 @@ object ArabicFuzzyMatcher {
             )
         }
 
-        // Smart Backtrack before searching ahead or logging hesitation:
-        // Repeating a word already revealed in the current ayah is NEVER logged as an error.
         if (isCurrentAyahBacktrack(state, listOf(normalizedSpoken), threshold)) {
             return state.copy(lastFeedback = "إعادة موفّقة لبداية الآية...")
         }
@@ -518,13 +651,12 @@ object ArabicFuzzyMatcher {
         for (lookAhead in (cursor + 1)..searchEnd) {
             val candidate = state.words[lookAhead]
             val score = similarity(normalizedSpoken, candidate.normalizedText)
-            if (score >= max(threshold, 0.78)) {
+            if (score >= max(threshold, 0.75)) {
                 return commitRevealUpTo(
                     state = state,
                     targetIndex = lookAhead,
                     fromPartial = false,
-                    allowShortWordBackfill = false,
-                    thresholdUsed = threshold
+                    allowShortWordBackfill = false
                 )
             }
         }
@@ -566,10 +698,6 @@ object ArabicFuzzyMatcher {
         )
     }
 
-    /**
-     * Weighted Levenshtein distance giving reduced cost (`0.5`) to Arabic phonetic confusion pairs
-     * (س/ص, ت/ط, ذ/ز, ض/ظ, ك/ق) and standard cost (`1.0`) otherwise.
-     */
     private fun weightedLevenshteinDistance(a: String, b: String): Double {
         val m = a.length
         val n = b.length
